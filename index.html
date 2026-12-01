@@ -20,11 +20,8 @@ var API_URL = 'https://script.google.com/macros/s/AKfycbxQ6rs1lI26lr9O_EGRc-SJtM
         get: function(target, prop){
           if(prop in target) return target[prop];
           return function(){
-            var args = Array.prototype.slice.call(arguments);
-            fetch(API_URL, {
-              method: 'POST',
-              body: JSON.stringify({ action: prop, params: args })
-            })
+  var args = Array.prototype.slice.call(arguments);
+  fetch(API_URL + '?action=' + prop + '&params=' + encodeURIComponent(JSON.stringify(args)))
             .then(function(r){ return r.json(); })
             .then(function(res){
               if(res && res.success !== false){
