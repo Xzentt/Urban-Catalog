@@ -1,0 +1,2191 @@
+<script>
+  /**
+   * ==========================================================================
+   * URBAN CATALOG - FRONTEND LOGIC (FULL REWRITE)
+   * ==========================================================================
+   * Catatan kompatibilitas:
+   * - Menggunakan string concatenation klasik ('+' dan '...') untuk DOM dinamis
+   * - Mengekstrak nilai primitif sebelum mengirim payload ke google.script.run
+   * - Menggunakan atribut data-* untuk event delegation (menghindari XSS/quote break)
+   * - Mengonversi Base64 PDF ke Blob + URL.createObjectURL + revokeObjectURL
+   */
+
+  var IS_PREVIEW = (typeof google === 'undefined' || !google.script || !google.script.run);
+
+  var appState = {
+    sessionToken: '',
+    currentUser: null,
+    users: [],
+    categories: [],
+    products: [],
+    masterProducts: [],
+    cart: [],
+    history: [],
+    offset: 0,
+    limit: 24,
+    hasMore: false,
+    searchQuery: '',
+    categoryFilter: 'ALL',
+    selectedProduct: null,
+    selectedUnitIndex: 0,
+    searchDebounceTimer: null,
+    activePdfBlobUrl: null,
+    toastQueue: [],
+    isToastShowing: false
+  };
+
+  var FALLBACK_IMG_URL = 'https://placehold.co/300x200/f1f5f9/64748b?text=Urban+Catalog';
+
+  document.addEventListener('DOMContentLoaded', function() {
+    syncUnitLabels();
+    loadCartFromLocal();
+    updateCartBadge();
+    checkSavedLoginSession();
+  });
+
+  // ==========================================================================
+  // 1. AUTENTIKASI & MANAJEMEN SESI TOKEN
+  // ==========================================================================
+  function clearStoredAuth() {
+    try {
+      localStorage.removeItem('urban_catalog_user');
+      localStorage.removeItem('urban_catalog_token');
+    } catch (e) {}
+    appState.sessionToken = '';
+    appState.currentUser = null;
+  }
+
+  function checkSavedLoginSession() {
+    var savedUserJson = null;
+    var savedToken = '';
+    try {
+      savedUserJson = localStorage.getItem('urban_catalog_user');
+      savedToken = String(localStorage.getItem('urban_catalog_token') || '').trim();
+    } catch (e) {}
+
+    if (!savedUserJson || !savedToken) {
+      clearStoredAuth();
+      showLoginScreen();
+      return;
+    }
+
+    var parsedUser = null;
+    try {
+      parsedUser = JSON.parse(savedUserJson);
+    } catch (e) {
+      clearStoredAuth();
+      showLoginScreen();
+      return;
+    }
+
+    if (IS_PREVIEW) {
+      appState.sessionToken = savedToken;
+      applyAuthenticatedUser(parsedUser);
+      return;
+    }
+
+    if (!google || !google.script || !google.script.run || typeof google.script.run.verifySessionToken !== 'function') {
+      clearStoredAuth();
+      showLoginScreen();
+      showToast('Backend Apps Script belum diperbarui. Simpan ulang proyek Apps Script Anda.');
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.valid && res.user) {
+          appState.sessionToken = savedToken;
+          try {
+            localStorage.setItem('urban_catalog_user', JSON.stringify(res.user));
+          } catch (e) {}
+          applyAuthenticatedUser(res.user);
+        } else {
+          clearStoredAuth();
+          showLoginScreen();
+        }
+      })
+      .withFailureHandler(function() {
+        clearStoredAuth();
+        showLoginScreen();
+      })
+      .verifySessionToken(savedToken);
+  }
+
+  function showLoginScreen() {
+    var loginEl = document.getElementById('login-screen');
+    var shellEl = document.getElementById('app-shell');
+    if (shellEl) shellEl.classList.add('hidden');
+    if (loginEl) loginEl.classList.remove('hidden');
+  }
+
+  function handleLoginSubmit() {
+    var userInputEl = document.getElementById('login-username');
+    var pinInputEl = document.getElementById('login-pin');
+    var btn = document.getElementById('btn-login-submit');
+
+    var username = userInputEl ? String(userInputEl.value || '').trim() : '';
+    var pin = pinInputEl ? String(pinInputEl.value || '').trim() : '';
+
+    if (!username || !pin) {
+      showToast('Username dan PIN wajib diisi!');
+      return;
+    }
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Memverifikasi...';
+    }
+
+    if (IS_PREVIEW) {
+      var role = (username.toLowerCase() === 'owner') ? 'Owner' : 'Purchasing';
+      var demoUser = {
+        id: role === 'Owner' ? 'USR-001' : 'USR-002',
+        nama: role === 'Owner' ? 'Owner Urban Catalog' : 'Staf Pembelian Grosir',
+        username: username.toLowerCase(),
+        role: role,
+        status: 'Aktif'
+      };
+      var demoToken = 'preview-token-' + Date.now();
+      appState.sessionToken = demoToken;
+      try {
+        localStorage.setItem('urban_catalog_user', JSON.stringify(demoUser));
+        localStorage.setItem('urban_catalog_token', demoToken);
+      } catch (e) {}
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Masuk ke Aplikasi';
+      }
+      applyAuthenticatedUser(demoUser);
+      showToast('Login berhasil sebagai ' + demoUser.nama + ' (' + role + ')');
+      return;
+    }
+
+    if (!google || !google.script || !google.script.run || typeof google.script.run.loginUserProfile !== 'function') {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Masuk ke Aplikasi';
+      }
+      showToast('Fungsi loginUserProfile belum tersedia di code.gs. Deploy ulang proyek Apps Script Anda.');
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Masuk ke Aplikasi';
+        }
+        if (res && res.success && res.user && res.token) {
+          appState.sessionToken = String(res.token);
+          try {
+            localStorage.setItem('urban_catalog_user', JSON.stringify(res.user));
+            localStorage.setItem('urban_catalog_token', appState.sessionToken);
+          } catch (e) {}
+          if (pinInputEl) pinInputEl.value = '';
+          applyAuthenticatedUser(res.user);
+          showToast('Selamat datang, ' + res.user.nama + ' (' + res.user.role + ')');
+        } else {
+          showToast((res && res.message) ? res.message : 'Login gagal. Periksa username dan PIN.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Masuk ke Aplikasi';
+        }
+        showToast('Gagal menghubungi server: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .loginUserProfile(username, pin);
+  }
+
+  function applyAuthenticatedUser(userObj) {
+    appState.currentUser = userObj;
+    var loginEl = document.getElementById('login-screen');
+    var shellEl = document.getElementById('app-shell');
+    if (loginEl) loginEl.classList.add('hidden');
+    if (shellEl) shellEl.classList.remove('hidden');
+
+    var nameEl = document.getElementById('nav-user-name');
+    var roleEl = document.getElementById('nav-user-role');
+    if (nameEl) nameEl.textContent = userObj.nama || userObj.username;
+    if (roleEl) roleEl.textContent = userObj.role || 'Purchasing';
+
+    var isOwner = (userObj.role === 'Owner');
+    var tabMaster = document.getElementById('tab-master');
+    var tabUsers = document.getElementById('tab-users');
+    if (tabMaster) tabMaster.classList.toggle('hidden', !isOwner);
+    if (tabUsers) tabUsers.classList.toggle('hidden', !isOwner);
+
+    syncKelolaKategoriButtonVisibility();
+    switchView('catalog');
+    fetchCategories();
+    populateKategoriDropdown('');
+    fetchProducts(true);
+    if (isOwner) {
+      fetchAllMasterProductsForTable();
+      fetchUserProfiles();
+    }
+  }
+
+  function syncKelolaKategoriButtonVisibility() {
+    var btnKelola = document.getElementById('btn-kelola-kategori');
+    if (!btnKelola) return;
+    var isOwner = Boolean(appState.currentUser && appState.currentUser.role === 'Owner');
+    if (isOwner) {
+      btnKelola.classList.remove('hidden');
+    } else {
+      btnKelola.classList.add('hidden');
+    }
+  }
+
+  function logoutUser() {
+    var tok = appState.sessionToken;
+    if (!IS_PREVIEW && tok && google && google.script && google.script.run && typeof google.script.run.logoutSessionToken === 'function') {
+      try {
+        google.script.run.logoutSessionToken(tok);
+      } catch (e) {}
+    }
+    clearStoredAuth();
+    showLoginScreen();
+    var uEl = document.getElementById('login-username');
+    var pEl = document.getElementById('login-pin');
+    if (uEl) uEl.value = '';
+    if (pEl) pEl.value = '';
+    showToast('Anda telah keluar dari sesi.');
+  }
+
+  // ==========================================================================
+  // 2. NAVIGASI TAB & ROLE GUARD
+  // ==========================================================================
+  function switchView(viewName) {
+    if ((viewName === 'master' || viewName === 'users') && (!appState.currentUser || appState.currentUser.role !== 'Owner')) {
+      showToast('Akses ditolak: Menu ini hanya untuk role Owner.');
+      viewName = 'catalog';
+    }
+
+    var views = ['catalog', 'history', 'master', 'users'];
+    for (var i = 0; i < views.length; i++) {
+      var sec = document.getElementById('view-' + views[i]);
+      var tab = document.getElementById('tab-' + views[i]);
+      if (sec) {
+        if (views[i] === viewName) sec.classList.remove('hidden');
+        else sec.classList.add('hidden');
+      }
+      if (tab) {
+        if (views[i] === viewName) tab.classList.add('active');
+        else tab.classList.remove('active');
+      }
+    }
+
+    if (viewName === 'history') {
+      fetchCheckoutHistory();
+    } else if (viewName === 'master') {
+      syncKelolaKategoriButtonVisibility();
+      var curCatSel = document.getElementById('prod-kategori');
+      var curCatVal = curCatSel ? curCatSel.value : '';
+      populateKategoriDropdown(curCatVal);
+      if (appState.currentUser && appState.currentUser.role === 'Owner') {
+        fetchAllMasterProductsForTable();
+      }
+    } else if (viewName === 'users') {
+      if (appState.currentUser && appState.currentUser.role === 'Owner') {
+        fetchUserProfiles();
+      }
+    }
+  }
+
+  // ==========================================================================
+  // 3. PARSER SATUAN BERTINGKAT & FORM KONVERSI
+  // ==========================================================================
+  function syncUnitLabels() {
+    var s1El = document.getElementById('unit1-name');
+    var s1 = s1El ? (String(s1El.value || '').trim().toUpperCase() || 'PCS') : 'PCS';
+    var l2 = document.getElementById('lbl-unit2-isi');
+    var l3 = document.getElementById('lbl-unit3-isi');
+    var n1 = document.getElementById('unit1-base-note');
+    if (l2) l2.textContent = 'Konversi Isi Satuan 2 (dalam ' + s1 + ')';
+    if (l3) l3.textContent = 'Konversi Isi Satuan 3 (dalam ' + s1 + ')';
+    if (n1) n1.textContent = '1 ' + s1 + ' (Basis Terkecil)';
+  }
+
+  function parseSatuanOptions(satuanRaw, fallbackHarga) {
+  var options = [];
+  var raw = String(satuanRaw || '').trim();
+  var fallbackPrice = Number(fallbackHarga);
+  if (isNaN(fallbackPrice) || fallbackPrice < 0) fallbackPrice = 0;
+
+  if (raw) {
+    var parts = raw.split('|');
+    for (var i = 0; i < parts.length; i++) {
+      var seg = parts[i].trim();
+      if (!seg) continue;
+      var tokens = seg.split(':');
+      if (tokens.length >= 3) {
+        var code = String(tokens[0] || '').trim().toUpperCase();
+        var isi = parseInt(tokens[1], 10) || 1;
+        if (isi < 1) isi = 1;
+        var price = Number(String(tokens[2] || '0').replace(/[^0-9.-]+/g, ''));
+        if (isNaN(price) || price < 0) price = 0;
+        options.push({ code: code, isi: isi, price: price, perBase: price / isi });
+      }
+    }
+  }
+
+  if (options.length === 0) {
+    options.push({ code: 'PCS', isi: 1, price: fallbackPrice, perBase: fallbackPrice });
+  }
+
+  var basePerBase = 0;
+  for (var j = 0; j < options.length; j++) {
+    if (Number(options[j].price) > 0) {
+      basePerBase = Number(options[j].price) / Number(options[j].isi);
+      break;
+    }
+  }
+  if (basePerBase > 0) {
+    for (var k = 0; k < options.length; k++) {
+      if (Number(options[k].price) === 0) {
+        options[k].price = basePerBase * Number(options[k].isi);
+        options[k].perBase = basePerBase;
+      }
+    }
+  }
+
+  return options;
+}
+
+  function buildSatuanStringFromForm() {
+    var u1NameEl = document.getElementById('unit1-name');
+    var u1PriceEl = document.getElementById('unit1-price');
+    var u1Name = u1NameEl ? String(u1NameEl.value || '').trim().toUpperCase() : '';
+    var u1Price = u1PriceEl ? Number(u1PriceEl.value) : 0;
+    if (isNaN(u1Price)) u1Price = 0;
+
+    if (!u1Name || u1Price < 0) {
+      return '';
+    }
+
+    var parts = [u1Name + ':1:' + u1Price];
+
+    var u2Name = String((document.getElementById('unit2-name') && document.getElementById('unit2-name').value) || '').trim().toUpperCase();
+    var u2Isi = parseInt((document.getElementById('unit2-isi') && document.getElementById('unit2-isi').value) || '0', 10) || 0;
+    var u2PriceRaw = (document.getElementById('unit2-price') && document.getElementById('unit2-price').value);
+    var u2Price = (u2PriceRaw === '' || u2PriceRaw === null || u2PriceRaw === undefined) ? 0 : Number(u2PriceRaw);
+    if (isNaN(u2Price)) u2Price = 0;
+
+    if (u2Name && u2Isi > 0 && u2Price >= 0) {
+      parts.push(u2Name + ':' + u2Isi + ':' + u2Price);
+    }
+
+    var u3Name = String((document.getElementById('unit3-name') && document.getElementById('unit3-name').value) || '').trim().toUpperCase();
+    var u3Isi = parseInt((document.getElementById('unit3-isi') && document.getElementById('unit3-isi').value) || '0', 10) || 0;
+    var u3PriceRaw = (document.getElementById('unit3-price') && document.getElementById('unit3-price').value);
+    var u3Price = (u3PriceRaw === '' || u3PriceRaw === null || u3PriceRaw === undefined) ? 0 : Number(u3PriceRaw);
+    if (isNaN(u3Price)) u3Price = 0;
+
+    if (u3Name && u3Isi > 0 && u3Price >= 0) {
+      parts.push(u3Name + ':' + u3Isi + ':' + u3Price);
+    }
+
+    return parts.join(' | ');
+  }
+
+  // ==========================================================================
+  // 4. MASTER KATEGORI & DROPDOWN KATEGORI FORM PRODUK
+  // ==========================================================================
+  function populateKategoriDropdown(selectedVal, callback) {
+    var targetVal = (selectedVal !== undefined && selectedVal !== null) ? String(selectedVal) : '';
+
+    if (IS_PREVIEW) {
+      var previewCats = appState.categories.length > 0
+        ? appState.categories
+        : [
+            { kode: 'KAT-0001', nama: 'Makanan Ringan', status: 'Aktif' },
+            { kode: 'KAT-0002', nama: 'Minuman', status: 'Aktif' },
+            { kode: 'KAT-0003', nama: 'Sembako & Mie', status: 'Aktif' }
+          ];
+      renderKategoriSelectOptions(previewCats, targetVal);
+      if (typeof callback === 'function') callback();
+      return;
+    }
+
+    if (!appState.sessionToken || !google || !google.script || !google.script.run || typeof google.script.run.getAllCategories !== 'function') {
+      if (typeof callback === 'function') callback();
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.success) {
+          appState.categories = res.categories || [];
+          renderKategoriSelectOptions(appState.categories, targetVal);
+        }
+        if (typeof callback === 'function') callback();
+      })
+      .withFailureHandler(function() {
+        if (typeof callback === 'function') callback();
+      })
+      .getAllCategories(appState.sessionToken);
+  }
+
+  function renderKategoriSelectOptions(catList, selectedVal) {
+    var selectEl = document.getElementById('prod-kategori');
+    if (!selectEl) return;
+
+    var currentSelected = selectedVal || String(selectEl.value || '');
+    var html = '<option value="">-- Pilih Kategori --</option>';
+    var hasExactActiveMatch = false;
+
+    for (var i = 0; i < catList.length; i++) {
+      var c = catList[i];
+      var statusStr = String(c.status || 'Aktif').toLowerCase();
+      if (statusStr !== 'aktif') continue;
+      var namaStr = String(c.nama || '').trim();
+      if (!namaStr) continue;
+
+      var isSelected = (currentSelected && currentSelected.toLowerCase() === namaStr.toLowerCase());
+      if (isSelected) {
+        hasExactActiveMatch = true;
+      }
+      html += '<option value="' + escapeHtmlClient(namaStr) + '"' + (isSelected ? ' selected' : '') + '>' +
+        escapeHtmlClient(namaStr) +
+      '</option>';
+    }
+
+    if (currentSelected && !hasExactActiveMatch) {
+      html += '<option value="' + escapeHtmlClient(currentSelected) + '" selected style="background-color:#fef3c7;color:#b45309;font-weight:700;">' +
+        escapeHtmlClient(currentSelected) + ' (tidak terdaftar)' +
+      '</option>';
+      showToast('Kategori produk ini tidak terdaftar di Master Kategori. Segera tambahkan kategori tersebut atau ubah ke kategori lain.');
+    }
+
+    selectEl.innerHTML = html;
+  }
+
+  function openKategoriManager() {
+    if (!appState.currentUser || appState.currentUser.role !== 'Owner') {
+      showToast('Hanya Owner yang bisa mengelola kategori.');
+      return;
+    }
+    var modal = document.getElementById('kategori-modal');
+    if (modal) modal.classList.add('show');
+    resetKategoriForm();
+    fetchAllCategoriesForModal();
+  }
+
+  function closeKategoriManager() {
+    var modal = document.getElementById('kategori-modal');
+    if (modal) modal.classList.remove('show');
+    resetKategoriForm();
+  }
+
+  function resetKategoriForm() {
+    var form = document.getElementById('kategori-form');
+    if (form) form.reset();
+    var isEditEl = document.getElementById('kat-is-edit');
+    var origKodeEl = document.getElementById('kat-original-kode');
+    var statusEl = document.getElementById('kat-status');
+    var titleEl = document.getElementById('kategori-modal-title');
+    if (isEditEl) isEditEl.value = 'false';
+    if (origKodeEl) origKodeEl.value = '';
+    if (statusEl) statusEl.value = 'Aktif';
+    if (titleEl) titleEl.textContent = 'Master Kategori Barang';
+  }
+
+  function fetchAllCategoriesForModal() {
+    var tbody = document.getElementById('kategori-table-body');
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:18px;color:var(--text-muted);">Memuat daftar kategori...</td></tr>';
+    }
+
+    if (IS_PREVIEW) {
+      renderKategoriTable();
+      return;
+    }
+
+    if (!appState.sessionToken || !google || !google.script || !google.script.run || typeof google.script.run.getAllCategories !== 'function') {
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.success) {
+          appState.categories = res.categories || [];
+          renderKategoriTable();
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal memuat Master Kategori.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        showToast('Error memuat kategori: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .getAllCategories(appState.sessionToken);
+  }
+
+  function renderKategoriTable() {
+    var tbody = document.getElementById('kategori-table-body');
+    if (!tbody) return;
+
+    var list = appState.categories || [];
+    if (list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:18px;color:var(--text-muted);">Belum ada data kategori.</td></tr>';
+      return;
+    }
+
+    var html = '';
+    for (var i = 0; i < list.length; i++) {
+      var k = list[i];
+      var isAktif = String(k.status || 'Aktif').toLowerCase() === 'aktif';
+      var badgeClass = isAktif ? 'status-done' : 'status-pending';
+
+      html += '<tr>' +
+        '<td><strong>' + escapeHtmlClient(k.kode) + '</strong></td>' +
+        '<td><strong>' + escapeHtmlClient(k.nama) + '</strong></td>' +
+        '<td>' + escapeHtmlClient(k.deskripsi || '-') + '</td>' +
+        '<td><span class="status-pill ' + badgeClass + '">' + escapeHtmlClient(k.status || 'Aktif') + '</span></td>' +
+        '<td style="font-size:12px;color:var(--text-muted);">' + escapeHtmlClient(k.dibuat || '-') + '</td>' +
+        '<td style="white-space:nowrap;">' +
+          '<button type="button" class="btn-sm btn-blue" data-kode="' + escapeHtmlClient(k.kode) + '" data-action="edit" onclick="handleKategoriRowAction(event)">Edit</button> ' +
+          '<button type="button" class="btn-sm btn-red" data-kode="' + escapeHtmlClient(k.kode) + '" data-action="delete" onclick="handleKategoriRowAction(event)">Hapus</button>' +
+        '</td>' +
+      '</tr>';
+    }
+
+    tbody.innerHTML = html;
+  }
+
+  function handleKategoriRowAction(event) {
+    var btn = event && event.currentTarget;
+    if (!btn) return;
+    var kode = String(btn.dataset.kode || '').trim();
+    var action = String(btn.dataset.action || '').trim();
+    if (!kode) return;
+
+    if (action === 'edit') {
+      editKategoriByKode(kode);
+    } else if (action === 'delete') {
+      deleteKategoriByKode(kode);
+    }
+  }
+
+  function editKategoriByKode(kode) {
+    var target = null;
+    for (var i = 0; i < appState.categories.length; i++) {
+      if (String(appState.categories[i].kode || '').toUpperCase() === String(kode || '').toUpperCase()) {
+        target = appState.categories[i];
+        break;
+      }
+    }
+    if (!target) return;
+
+    document.getElementById('kat-is-edit').value = 'true';
+    document.getElementById('kat-original-kode').value = target.kode;
+    document.getElementById('kat-nama').value = target.nama;
+    document.getElementById('kat-deskripsi').value = target.deskripsi || '';
+    document.getElementById('kat-status').value = target.status || 'Aktif';
+    var titleEl = document.getElementById('kategori-modal-title');
+    if (titleEl) titleEl.textContent = 'Edit Kategori: ' + target.nama;
+  }
+
+  function submitKategoriForm() {
+    if (!appState.currentUser || appState.currentUser.role !== 'Owner') {
+      showToast('Hanya Owner yang bisa menyimpan kategori.');
+      return;
+    }
+
+    var isEdit = (document.getElementById('kat-is-edit').value === 'true');
+    var originalKode = String(document.getElementById('kat-original-kode').value || '').trim();
+    var nama = String(document.getElementById('kat-nama').value || '').trim();
+    var deskripsi = String(document.getElementById('kat-deskripsi').value || '').trim();
+    var status = String(document.getElementById('kat-status').value || 'Aktif').trim();
+
+    if (!nama) {
+      showToast('Nama Kategori wajib diisi.');
+      return;
+    }
+
+    var payload = {
+      isEdit: isEdit,
+      originalKode: originalKode,
+      nama: nama,
+      deskripsi: deskripsi,
+      status: status
+    };
+
+    var btn = document.getElementById('btn-save-kat');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Menyimpan...';
+    }
+
+    if (IS_PREVIEW) {
+      if (isEdit) {
+        for (var i = 0; i < appState.categories.length; i++) {
+          if (appState.categories[i].kode === originalKode) {
+            appState.categories[i].nama = nama;
+            appState.categories[i].deskripsi = deskripsi;
+            appState.categories[i].status = status;
+          }
+        }
+      } else {
+        appState.categories.push({
+          kode: 'KAT-' + ('0000' + (appState.categories.length + 1)).slice(-4),
+          nama: nama,
+          deskripsi: deskripsi,
+          status: status,
+          dibuat: 'Preview'
+        });
+      }
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Simpan Kategori';
+      }
+      resetKategoriForm();
+      renderKategoriTable();
+      populateKategoriDropdown('');
+      showToast('Kategori tersimpan (Mode Preview).');
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Simpan Kategori';
+        }
+        if (res && res.success) {
+          showToast(res.message || 'Kategori berhasil disimpan.');
+          resetKategoriForm();
+          fetchAllCategoriesForModal();
+          populateKategoriDropdown('');
+          fetchCategories();
+          if (res.updatedProducts && res.updatedProducts > 0) {
+            fetchProducts(true);
+            fetchAllMasterProductsForTable();
+          }
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal menyimpan kategori.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Simpan Kategori';
+        }
+        showToast('Error menyimpan kategori: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .saveCategory(appState.sessionToken, payload);
+  }
+
+  function deleteKategoriByKode(kode) {
+    if (!appState.currentUser || appState.currentUser.role !== 'Owner') {
+      showToast('Hanya Owner yang bisa menghapus kategori.');
+      return;
+    }
+
+    var target = null;
+    for (var i = 0; i < appState.categories.length; i++) {
+      if (String(appState.categories[i].kode || '').toUpperCase() === String(kode || '').toUpperCase()) {
+        target = appState.categories[i];
+        break;
+      }
+    }
+    var namaLabel = target ? (target.nama + ' (' + target.kode + ')') : kode;
+
+    if (!confirm('Hapus kategori ' + namaLabel + '? Tindakan ini tidak bisa dibatalkan.')) {
+      return;
+    }
+
+    if (IS_PREVIEW) {
+      appState.categories = appState.categories.filter(function(item) {
+        return item.kode !== kode;
+      });
+      renderKategoriTable();
+      populateKategoriDropdown('');
+      showToast('Kategori ' + kode + ' dihapus (Mode Preview).');
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.success) {
+          showToast(res.message || 'Kategori berhasil dihapus.');
+          fetchAllCategoriesForModal();
+          populateKategoriDropdown('');
+          fetchCategories();
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal menghapus kategori.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        showToast('Error menghapus kategori: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .deleteCategory(appState.sessionToken, kode);
+  }
+
+  // ==========================================================================
+  // 5. KATALOG PRODUK, FILTER & PENCARIAN
+  // ==========================================================================
+  function fetchCategories() {
+    if (IS_PREVIEW || !appState.sessionToken) return;
+    if (!google || !google.script || !google.script.run || typeof google.script.run.getCategories !== 'function') return;
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.success) {
+          renderCategoryPills(res.categories || []);
+        }
+      })
+      .getCategories(appState.sessionToken);
+  }
+
+  function renderCategoryPills(categories) {
+    var wrap = document.getElementById('category-pills');
+    if (!wrap) return;
+
+    var html = '<button type="button" class="cat-pill' + (appState.categoryFilter === 'ALL' ? ' active' : '') + '" data-cat="ALL" onclick="selectCategory(this.dataset.cat)">Semua Produk</button>';
+    for (var i = 0; i < categories.length; i++) {
+      var c = categories[i];
+      var isActive = (appState.categoryFilter === c);
+      html += '<button type="button" class="cat-pill' + (isActive ? ' active' : '') + '" data-cat="' + escapeHtmlClient(c) + '" onclick="selectCategory(this.dataset.cat)">' + escapeHtmlClient(c) + '</button>';
+    }
+    wrap.innerHTML = html;
+  }
+
+  function selectCategory(cat) {
+    appState.categoryFilter = cat || 'ALL';
+    var heading = document.getElementById('catalog-heading');
+    if (heading) {
+      heading.textContent = (appState.categoryFilter === 'ALL') ? 'Semua Produk Katalog' : ('Kategori: ' + appState.categoryFilter);
+    }
+    fetchCategories();
+    fetchProducts(true);
+  }
+
+  function handleSearchKeyup(e) {
+    if (appState.searchDebounceTimer) {
+      clearTimeout(appState.searchDebounceTimer);
+    }
+    var val = e && e.target ? String(e.target.value || '') : '';
+    appState.searchDebounceTimer = setTimeout(function() {
+      appState.searchQuery = val.trim();
+      fetchProducts(true);
+    }, 260);
+  }
+
+  function fetchProducts(resetList) {
+    if (resetList) {
+      appState.offset = 0;
+      appState.products = [];
+    }
+
+    var grid = document.getElementById('product-grid');
+    var counter = document.getElementById('catalog-counter');
+
+    if (resetList && grid) {
+      grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:30px;color:var(--text-muted);">Memuat katalog produk...</div>';
+    }
+
+    if (IS_PREVIEW || !appState.sessionToken) {
+      if (counter) counter.textContent = 'Menampilkan 0 produk (Mode Preview)';
+      if (grid && resetList) {
+        grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:30px;color:var(--text-muted);">Hubungkan ke Google Apps Script untuk memuat katalog produk dari Spreadsheet.</div>';
+      }
+      return;
+    }
+
+    if (!google || !google.script || !google.script.run || typeof google.script.run.getProductsPaginated !== 'function') {
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.success) {
+          var newItems = res.items || [];
+          if (resetList) {
+            appState.products = newItems;
+          } else {
+            appState.products = appState.products.concat(newItems);
+          }
+          appState.offset = appState.products.length;
+          appState.hasMore = Boolean(res.hasMore);
+
+          renderProductGrid(resetList);
+
+          if (counter) {
+            counter.textContent = 'Menampilkan ' + appState.products.length + ' dari ' + (res.total || 0) + ' produk';
+          }
+
+          var loadMoreWrap = document.getElementById('load-more-wrap');
+          if (loadMoreWrap) {
+            if (appState.hasMore) loadMoreWrap.classList.remove('hidden');
+            else loadMoreWrap.classList.add('hidden');
+          }
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal memuat produk.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        showToast('Error memuat katalog: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .getProductsPaginated(
+        appState.sessionToken,
+        appState.searchQuery,
+        appState.categoryFilter,
+        appState.offset,
+        appState.limit
+      );
+  }
+
+  function loadMoreProducts() {
+    if (!appState.hasMore) return;
+    fetchProducts(false);
+  }
+
+  function renderProductGrid(resetList) {
+    var grid = document.getElementById('product-grid');
+    if (!grid) return;
+
+    var list = appState.products || [];
+    if (list.length === 0) {
+      grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:32px;color:var(--text-muted);">Tidak ada produk yang cocok dengan filter atau pencarian.</div>';
+      return;
+    }
+
+    var html = '';
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      var units = parseSatuanOptions(p.satuanRaw, p.hargaBeli);
+      var priceRowsHtml = '';
+
+      for (var u = 0; u < units.length; u++) {
+        var un = units[u];
+        var noteText = (un.isi > 1) ? (' /' + un.code + ' (isi ' + un.isi + ')') : (' /' + un.code);
+        priceRowsHtml += '<div class="price-row">' + formatRupiah(un.price) + ' <span class="unit-note">' + escapeHtmlClient(noteText) + '</span></div>';
+      }
+
+      var imgSrc = p.gambar ? escapeHtmlClient(p.gambar) : FALLBACK_IMG_URL;
+      var varianLabel = p.varian ? (p.nama + ' ' + p.varian) : p.nama;
+      var ukuranLabel = p.ukuran || '-';
+
+      html += '<article class="product-card">' +
+        '<div>' +
+          '<div class="card-img-wrap">' +
+            '<img src="' + imgSrc + '" alt="' + escapeHtmlClient(p.nama) + '" onerror="this.onerror=null;this.src=\'' + FALLBACK_IMG_URL + '\';">' +
+          '</div>' +
+          '<div class="capsule-banner">' +
+            '<div class="capsule-red">' + escapeHtmlClient(varianLabel) + '</div>' +
+            '<div class="capsule-blue">' + escapeHtmlClient(ukuranLabel) + '</div>' +
+          '</div>' +
+          '<h3 class="card-title">' + escapeHtmlClient(p.nama) + '</h3>' +
+          '<div class="card-divider"></div>' +
+          '<div class="price-list">' + priceRowsHtml + '</div>' +
+        '</div>' +
+        '<button type="button" class="btn-add-cart" data-sku="' + escapeHtmlClient(p.sku) + '" onclick="openAddCartModalBySku(this.dataset.sku)">+ Keranjang</button>' +
+      '</article>';
+    }
+
+    if (resetList) {
+      grid.innerHTML = html;
+    } else {
+      grid.innerHTML = html;
+    }
+  }
+
+  // ==========================================================================
+  // 6. MODAL TAMBAH KE KERANJANG & KERANJANG BELANJA
+  // ==========================================================================
+  function openAddCartModalBySku(sku) {
+    var targetSku = String(sku || '').trim().toUpperCase();
+    var prod = null;
+    for (var i = 0; i < appState.products.length; i++) {
+      if (String(appState.products[i].sku || '').trim().toUpperCase() === targetSku) {
+        prod = appState.products[i];
+        break;
+      }
+    }
+    if (!prod) return;
+
+    appState.selectedProduct = prod;
+    appState.selectedUnitIndex = 0;
+
+    var units = parseSatuanOptions(prod.satuanRaw, prod.hargaBeli);
+    var cheapestPerBase = units[0].perBase;
+    var baseUnitCode = units[0].code;
+
+    for (var i = 1; i < units.length; i++) {
+      if (units[i].perBase < cheapestPerBase) {
+        cheapestPerBase = units[i].perBase;
+      }
+    }
+
+    var imgEl = document.getElementById('modal-prod-img');
+    if (imgEl) {
+      imgEl.src = prod.gambar ? prod.gambar : FALLBACK_IMG_URL;
+      imgEl.onerror = function() {
+        this.onerror = null;
+        this.src = FALLBACK_IMG_URL;
+      };
+    }
+
+    var capsuleEl = document.getElementById('modal-prod-capsule');
+    if (capsuleEl) {
+      capsuleEl.innerHTML = '<div class="capsule-red">' + escapeHtmlClient(prod.varian || prod.nama) + '</div>' +
+        '<div class="capsule-blue">' + escapeHtmlClient(prod.ukuran || '-') + '</div>';
+    }
+
+    var titleEl = document.getElementById('modal-prod-title');
+    if (titleEl) titleEl.textContent = prod.nama;
+
+    var cheapEl = document.getElementById('modal-cheapest-price');
+if (cheapEl) {
+  if (Number(cheapestPerBase) === 0) {
+    cheapEl.textContent = '';
+    cheapEl.style.display = 'none';
+  } else {
+    cheapEl.style.display = '';
+    // Biar jadi "Harga termurah: Rp1.720" kayak di gambar
+    var murahTxt = formatRupiah(cheapestPerBase).replace('Rp', '').trim();
+    cheapEl.textContent = 'Harga termurah: Rp' + murahTxt;
+  }
+}
+    var radioContainer = document.getElementById('modal-unit-options');
+    if (radioContainer) {
+      var radioHtml = '';
+      for (var u = 0; u < units.length; u++) {
+        var un = units[u];
+        var perUnitNote = formatRupiah(un.perBase) + '/' + baseUnitCode;
+        var labelText = '';
+        if (Number(un.price) === 0) {
+          // Kalau harga 0 (maunya atasan), sembunyiin angkanya, cuma tampil satuan
+          labelText = un.code + ' - Isi ' + un.isi + ' ' + baseUnitCode;
+        } else {
+          var hargaUtama = formatRupiah(un.price).replace('Rp', '').trim(); // jadi "2.000" aja, tanpa Rp
+          var perBaseTxt = formatRupiah(un.perBase).replace('Rp', '').trim(); // jadi "2.000" aja
+          labelText = un.code + ' - ' + hargaUtama + ' / Isi ' + un.isi + ' (Rp' + perBaseTxt + '/' + baseUnitCode + ')';
+        }
+        radioHtml += '<label class="unit-radio-item">' +
+          '<input type="radio" name="modal-unit-radio" value="' + u + '"' + (u === 0 ? ' checked' : '') + ' onchange="onModalUnitChange(' + u + ')">' +
+          '<span>' + escapeHtmlClient(labelText) + '</span>' +
+        '</label>';
+      }
+      radioContainer.innerHTML = radioHtml;
+    }
+
+    var qtyInput = document.getElementById('modal-qty-input');
+    if (qtyInput) qtyInput.value = '1';
+
+    var modal = document.getElementById('add-cart-modal');
+    if (modal) modal.classList.add('show');
+  }
+
+  function onModalUnitChange(idx) {
+    appState.selectedUnitIndex = parseInt(idx, 10) || 0;
+  }
+
+  function closeAddCartModal() {
+    var modal = document.getElementById('add-cart-modal');
+    if (modal) modal.classList.remove('show');
+    appState.selectedProduct = null;
+  }
+
+  function stepModalQty(delta) {
+    var input = document.getElementById('modal-qty-input');
+    if (!input) return;
+    var cur = parseInt(input.value, 10) || 1;
+    var next = cur + delta;
+    if (next < 1) next = 1;
+    if (next > 10000) next = 10000;
+    input.value = String(next);
+  }
+
+  function confirmAddToCart() {
+    var prod = appState.selectedProduct;
+    if (!prod) return;
+
+    var units = parseSatuanOptions(prod.satuanRaw, prod.hargaBeli);
+    var chosenUnit = units[appState.selectedUnitIndex] || units[0];
+    var baseUnitCode = units[0].code;
+
+    var qtyInput = document.getElementById('modal-qty-input');
+    var qty = qtyInput ? (parseInt(qtyInput.value, 10) || 1) : 1;
+    if (qty < 1) qty = 1;
+    if (qty > 10000) qty = 10000;
+
+    var cartKey = String(prod.sku) + '__' + String(chosenUnit.code);
+    var satuanLabel = chosenUnit.code + (chosenUnit.isi > 1 ? (' (Isi ' + chosenUnit.isi + ' ' + baseUnitCode + ')') : '');
+
+    var foundIndex = -1;
+    for (var i = 0; i < appState.cart.length; i++) {
+      if (appState.cart[i].cartKey === cartKey) {
+        foundIndex = i;
+        break;
+      }
+    }
+
+    if (foundIndex >= 0) {
+      var updatedQty = (Number(appState.cart[foundIndex].qty) || 0) + qty;
+      if (updatedQty > 10000) updatedQty = 10000;
+      appState.cart[foundIndex].qty = updatedQty;
+      if (!appState.cart[foundIndex].gambar && prod.gambar) {
+        appState.cart[foundIndex].gambar = prod.gambar;
+      }
+    } else {
+      appState.cart.push({
+        cartKey: cartKey,
+        selected: false,
+        sku: prod.sku,
+        nama: prod.nama,
+        varian: prod.varian || '-',
+        ukuran: prod.ukuran || '-',
+        satuan: chosenUnit.code,
+        satuanLabel: satuanLabel,
+        gambar: prod.gambar || '',
+        harga: chosenUnit.price,
+        qty: qty
+      });
+    }
+
+    saveCartToLocal();
+    updateCartBadge();
+    closeAddCartModal();
+    showToast('Ditambahkan ke keranjang: ' + prod.nama + ' (' + qty + ' ' + chosenUnit.code + ')');
+  }
+
+ function loadCartFromLocal() {
+    try {
+      var raw = localStorage.getItem('urban_catalog_cart');
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          appState.cart = parsed;
+        }
+      }
+    } catch (e) {
+      appState.cart = [];
+    }
+  }
+
+  function saveCartToLocal() {
+    try {
+      localStorage.setItem('urban_catalog_cart', JSON.stringify(appState.cart));
+    } catch (e) {}
+  }
+
+  function updateCartBadge() {
+    var badge = document.getElementById('cart-count-badge');
+    if (!badge) return;
+    var totalItems = 0;
+    for (var i = 0; i < appState.cart.length; i++) {
+      totalItems += (parseInt(appState.cart[i].qty, 10) || 0);
+    }
+    badge.textContent = String(totalItems);
+  }
+
+  function openCartModal() {
+  try { renderCartModalContent(); } catch(e) { console.log(e); }
+  try { pasangTombolBersihkanDiFooter(); } catch(e) { console.log(e); }
+  var modal = document.getElementById('cart-modal');
+  if (modal) modal.classList.add('show');
+}
+
+  function closeCartModal() {
+    var modal = document.getElementById('cart-modal');
+    if (modal) modal.classList.remove('show');
+  }
+
+function renderCartModalContent() {
+  var container = document.getElementById('cart-items-container');
+  var footer = document.getElementById('cart-checkout-footer');
+  var totalEl = document.getElementById('cart-total-estimate');
+  if (!container) return;
+
+  if (!appState.cart || appState.cart.length === 0) {
+    container.innerHTML = '<div style="text-align:center;padding:30px;color:var(--text-muted);">Keranjang belanja masih kosong. Silakan pilih produk dari katalog.</div>';
+    if (footer) footer.classList.add('hidden');
+    if (totalEl) totalEl.textContent = '';
+    return;
+  }
+
+  if (footer) footer.classList.remove('hidden');
+
+  // Normalisasi: barang lama yang belum punya selected, dianggap tercentang
+  for (var n = 0; n < appState.cart.length; n++) {
+    if (typeof appState.cart[n].selected === 'undefined') appState.cart[n].selected = true;
+  }
+
+  var allSelected = true;
+  for (var a = 0; a < appState.cart.length; a++) {
+    if (!appState.cart[a].selected) { allSelected = false; break; }
+  }
+
+  var html = '';
+  // Bar centang semua
+  html += '<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #e2e8f0;margin-bottom:8px;">' +
+    '<input type="checkbox" id="cart-select-all" ' + (allSelected ? 'checked' : '') + ' onclick="toggleSelectAllCart(this.checked)" style="width:18px;height:18px;accent-color:#dc2626;cursor:pointer;">' +
+    '<label for="cart-select-all" style="font-size:13px;font-weight:700;cursor:pointer;">Centang Semua</label>' +
+    '<span style="margin-left:auto;font-size:12px;color:var(--text-muted);">' + appState.cart.filter(function(x){return x.selected;}).length + ' dari ' + appState.cart.length + ' dipilih</span>' +
+  '</div>';
+
+  var totalEstimasi = 0;
+  var totalTercentang = 0;
+
+  for (var i = 0; i < appState.cart.length; i++) {
+    var item = appState.cart[i];
+    var qty = parseInt(item.qty, 10) || 1;
+    var harga = Number(item.harga) || 0;
+    var subtotal = harga * qty;
+    var isChecked = item.selected ? true : false;
+    if (isChecked) {
+      totalEstimasi += subtotal;
+      totalTercentang++;
+    }
+
+    html += '<div class="cart-item-row" style="' + (isChecked ? '' : 'opacity:0.55;') + '">' +
+      '<input type="checkbox" ' + (isChecked ? 'checked' : '') + ' data-key="' + escapeHtmlClient(item.cartKey) + '" onclick="toggleSelectCartItem(this.dataset.key, this.checked)" style="width:18px;height:18px;accent-color:#dc2626;cursor:pointer;flex-shrink:0;">' +
+      '<div style="flex:1;min-width:180px;">' +
+        '<div style="font-size:13.5px;font-weight:800;color:var(--text-dark);">' + escapeHtmlClient(item.nama) + '</div>' +
+        '<div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">SKU: ' + escapeHtmlClient(item.sku) + ' | Satuan: <strong>' + escapeHtmlClient(item.satuanLabel || item.satuan) + '</strong></div>' +
+        '<div style="font-size:12px;color:#dc2626;font-weight:700;margin-top:2px;">' + formatRupiah(harga) + ' / ' + escapeHtmlClient(item.satuanLabel || item.satuan) + '</div>' +
+      '</div>' +
+      '<div style="display:flex;align-items:center;gap:6px;">' +
+        '<button type="button" class="btn-sm" style="background:#e2e8f0;color:#1e293b;" data-key="' + escapeHtmlClient(item.cartKey) + '" data-delta="-1" onclick="updateCartItemQtyByKey(this.dataset.key, this.dataset.delta)">-</button>' +
+        '<span style="min-width:28px;text-align:center;font-weight:800;font-size:13px;">' + qty + '</span>' +
+        '<button type="button" class="btn-sm" style="background:#e2e8f0;color:#1e293b;" data-key="' + escapeHtmlClient(item.cartKey) + '" data-delta="1" onclick="updateCartItemQtyByKey(this.dataset.key, this.dataset.delta)">+</button>' +
+      '</div>' +
+      '<div style="text-align:right;min-width:110px;">' +
+        '<div style="font-size:13px;font-weight:800;">' + formatRupiah(subtotal) + '</div>' +
+        '<button type="button" class="btn-sm btn-red" style="margin-top:4px;padding:3px 8px;font-size:11px;" data-key="' + escapeHtmlClient(item.cartKey) + '" onclick="removeCartItemByKey(this.dataset.key)">Hapus</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  container.innerHTML = html;
+  if (totalEl) {
+    if (totalTercentang === 0) {
+      totalEl.textContent = 'Pilih barang yang mau di-checkout (centang dulu)';
+    } else {
+      totalEl.textContent = formatRupiah(totalEstimasi) + '  (' + totalTercentang + ' jenis dipilih)';
+    }
+  }
+}
+
+function toggleSelectCartItem(cartKey, checked) {
+  for (var i = 0; i < appState.cart.length; i++) {
+    if (appState.cart[i].cartKey === cartKey) {
+      appState.cart[i].selected = !!checked;
+      break;
+    }
+  }
+  saveCartToLocal();
+  renderCartModalContent();
+}
+
+function toggleSelectAllCart(checked) {
+  for (var i = 0; i < appState.cart.length; i++) {
+    appState.cart[i].selected = !!checked;
+  }
+  saveCartToLocal();
+  renderCartModalContent();
+}
+
+  function updateCartItemQtyByKey(cartKey, deltaStr) {
+    var delta = parseInt(deltaStr, 10) || 0;
+    for (var i = 0; i < appState.cart.length; i++) {
+      if (appState.cart[i].cartKey === cartKey) {
+        var nextQty = (parseInt(appState.cart[i].qty, 10) || 1) + delta;
+        if (nextQty < 1) {
+          appState.cart.splice(i, 1);
+        } else {
+          if (nextQty > 10000) nextQty = 10000;
+          appState.cart[i].qty = nextQty;
+        }
+        break;
+      }
+    }
+    saveCartToLocal();
+    updateCartBadge();
+    renderCartModalContent();
+  }
+
+  function removeCartItemByKey(cartKey) {
+    appState.cart = appState.cart.filter(function(it) {
+      return it.cartKey !== cartKey;
+    });
+    saveCartToLocal();
+    updateCartBadge();
+    renderCartModalContent();
+  }
+
+  // BERSIHKAN KERANJANG - DI DALEM MODAL, DI BAWAH
+function clearCartAll() {
+  if (!appState.cart || appState.cart.length === 0) return;
+  if (!confirm('Yakin mau hapus semua isi keranjang?')) return;
+  appState.cart = [];
+  saveCartToLocal();
+  updateCartBadge();
+  renderCartModalContent();
+  showToast('Keranjang berhasil dibersihkan.');
+}
+
+function pasangTombolBersihkanDiFooter() {
+  var footer = document.getElementById('cart-checkout-footer');
+  var btnCheckout = document.getElementById('btn-process-checkout');
+  if (!footer || !btnCheckout) return;
+  if (document.getElementById('btn-clear-cart')) return;
+
+  var b = document.createElement('button');
+  b.id = 'btn-clear-cart';
+  b.type = 'button';
+  b.textContent = 'Bersihkan Keranjang';
+  b.onclick = clearCartAll;
+  b.style.cssText = 'background:#fff;color:#dc3545;border:1px solid #dc3545;padding:10px;border-radius:8px;cursor:pointer;width:100%;margin-bottom:8px;font-weight:700;';
+  footer.insertBefore(b, btnCheckout);
+}
+
+  // ==========================================================================
+  // 7. EKSEKUSI CHECKOUT & PREVIEW/UNDUH DOKUMEN PDF BLOB
+  // ==========================================================================
+  function executeCheckout() {
+    if (!appState.cart || appState.cart.length === 0) {
+      showToast('Keranjang belanja kosong!');
+      return;
+    }
+
+    var notesEl = document.getElementById('checkout-notes');
+    var catatan = notesEl ? String(notesEl.value || '').trim() : '';
+    var btn = document.getElementById('btn-process-checkout');
+
+ var selectedCart = appState.cart.filter(function(it){ return it.selected !== false; });
+if (selectedCart.length === 0) {
+  showToast('Centang dulu barang yang mau di-checkout!');
+  return;
+}
+
+var cleanItems = [];
+for (var i = 0; i < selectedCart.length; i++) {
+  var c = selectedCart[i];
+      cleanItems.push({
+        sku: String(c.sku || ''),
+        nama: String(c.nama || ''),
+        varian: String(c.varian || '-'),
+        ukuran: String(c.ukuran || '-'),
+        satuan: String(c.satuan || 'PCS'),
+        satuanLabel: String(c.satuanLabel || c.satuan || 'PCS'),
+        gambar: String(c.gambar || ''),
+        harga: Number(c.harga) || 0,
+        qty: parseInt(c.qty, 10) || 1
+      });
+    }
+
+    var payload = {
+      items: cleanItems,
+      catatan: catatan
+    };
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Memproses Checklist PDF...';
+    }
+
+    if (IS_PREVIEW) {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Checkout & Buat PDF Checklist';
+      }
+      appState.cart = appState.cart.filter(function(it){ return it.selected === false; });
+      saveCartToLocal();
+      updateCartBadge();
+      if (notesEl) notesEl.value = '';
+      closeCartModal();
+      showToast('Checkout berhasil (Mode Preview — hubungkan ke Apps Script untuk generate PDF).');
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Checkout & Buat PDF Checklist';
+        }
+        if (res && res.success) {
+          appState.cart = appState.cart.filter(function(it){ return it.selected === false; });
+          saveCartToLocal();
+          updateCartBadge();
+          if (notesEl) notesEl.value = '';
+          closeCartModal();
+          showPdfSuccessModal(res);
+          var histSec = document.getElementById('view-history');
+          if (histSec && !histSec.classList.contains('hidden')) {
+            fetchCheckoutHistory();
+          }
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal memproses checkout.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Checkout & Buat PDF Checklist';
+        }
+        showToast('Error checkout: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .processCheckoutAndGeneratePdf(appState.sessionToken, payload);
+  }
+
+  function base64ToPdfBlobUrl(base64Str) {
+    var cleanB64 = String(base64Str || '').replace(/\s+/g, '');
+    var byteCharacters = atob(cleanB64);
+    var byteNumbers = new Array(byteCharacters.length);
+    for (var i = 0; i < byteCharacters.length; i++) {
+      byteNumbers[i] = byteCharacters.charCodeAt(i);
+    }
+    var byteArray = new Uint8Array(byteNumbers);
+    var blob = new Blob([byteArray], { type: 'application/pdf' });
+    return URL.createObjectURL(blob);
+  }
+
+  function revokeActivePdfBlobUrl() {
+    if (appState.activePdfBlobUrl) {
+      try {
+        URL.revokeObjectURL(appState.activePdfBlobUrl);
+      } catch (e) {}
+      appState.activePdfBlobUrl = null;
+    }
+  }
+
+  function showPdfSuccessModal(res) {
+    revokeActivePdfBlobUrl();
+
+    var metaEl = document.getElementById('pdf-meta-info');
+    if (metaEl) {
+      metaEl.textContent = 'No. PO: ' + (res.checkoutId || '-') +
+        ' | Waktu: ' + (res.timestamp || '-') +
+        ' | Total: ' + (res.totalJenis || 0) + ' Jenis (' + (res.totalQty || 0) + ' Unit)';
+    }
+
+    var blobUrl = base64ToPdfBlobUrl(res.pdfBase64 || '');
+    appState.activePdfBlobUrl = blobUrl;
+
+    var dlBtn = document.getElementById('btn-download-pdf');
+    if (dlBtn) {
+      dlBtn.href = blobUrl;
+      dlBtn.download = res.fileName || ('Checklist_' + (res.checkoutId || 'PO') + '.pdf');
+    }
+
+    var driveBtn = document.getElementById('btn-open-drive');
+    if (driveBtn) {
+      if (res.driveUrl) {
+        driveBtn.href = res.driveUrl;
+        driveBtn.classList.remove('hidden');
+      } else {
+        driveBtn.href = '#';
+        driveBtn.classList.add('hidden');
+      }
+    }
+
+    var iframeEl = document.getElementById('pdf-preview-iframe');
+    if (iframeEl) {
+      iframeEl.src = blobUrl;
+    }
+
+    var modal = document.getElementById('pdf-result-modal');
+    if (modal) modal.classList.add('show');
+  }
+
+  function closePdfResultModal() {
+    var modal = document.getElementById('pdf-result-modal');
+    if (modal) modal.classList.remove('show');
+    var iframeEl = document.getElementById('pdf-preview-iframe');
+    if (iframeEl) iframeEl.src = 'about:blank';
+    revokeActivePdfBlobUrl();
+  }
+
+  function printChecklistWindow() {
+    var iframeEl = document.getElementById('pdf-preview-iframe');
+    if (iframeEl && iframeEl.contentWindow) {
+      try {
+        iframeEl.contentWindow.focus();
+        iframeEl.contentWindow.print();
+        return;
+      } catch (e) {}
+    }
+    if (appState.activePdfBlobUrl) {
+      window.open(appState.activePdfBlobUrl, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  // ==========================================================================
+  // 8. RIWAYAT CHECKOUT, RE-ORDER & TOGGLE STATUS PO
+  // ==========================================================================
+  function fetchCheckoutHistory() {
+    var tbody = document.getElementById('history-table-body');
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text-muted);">Memuat riwayat checkout...</td></tr>';
+    }
+
+    if (IS_PREVIEW || !appState.sessionToken) {
+      if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text-muted);">Mode Preview: hubungkan ke Apps Script untuk melihat riwayat PO.</td></tr>';
+      }
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.success) {
+          appState.history = res.history || [];
+          renderHistoryTable();
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal memuat riwayat.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        showToast('Error memuat riwayat: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .getCheckoutHistory(appState.sessionToken, 0, 50);
+  }
+
+  function renderHistoryTable() {
+    var tbody = document.getElementById('history-table-body');
+    if (!tbody) return;
+
+    var list = appState.history || [];
+    if (list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text-muted);">Belum ada riwayat checkout PO.</td></tr>';
+      return;
+    }
+
+    var html = '';
+    for (var i = 0; i < list.length; i++) {
+      var h = list[i];
+      var isDone = (String(h.status || '').toLowerCase() === 'selesai dibeli');
+      var pillClass = isDone ? 'status-done' : 'status-pending';
+      var nextStatus = isDone ? 'Siap Belanja Grosir' : 'Selesai Dibeli';
+      var toggleBtnLabel = isDone ? 'Batalkan Selesai' : 'Selesai Dibeli';
+      var toggleBtnClass = isDone ? 'btn-red' : 'btn-green';
+
+      html += '<tr>' +
+        '<td><strong>' + escapeHtmlClient(h.checkoutId) + '</strong></td>' +
+        '<td style="font-size:12px;">' + escapeHtmlClient(h.tanggal) + '</td>' +
+        '<td>' + escapeHtmlClient(h.totalItemText) + '</td>' +
+        '<td><strong>' + formatRupiah(h.totalEstimasi) + '</strong></td>' +
+        '<td><span class="status-pill ' + pillClass + '">' + escapeHtmlClient(h.status || 'Siap Belanja Grosir') + '</span></td>' +
+        '<td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + escapeHtmlClient(h.catatan || '-') + '">' + escapeHtmlClient(h.catatan || '-') + '</td>' +
+        '<td style="white-space:nowrap;">' +
+          '<button type="button" class="btn-sm btn-blue" data-poid="' + escapeHtmlClient(h.checkoutId) + '" onclick="reDownloadHistoryPdfById(this.dataset.poid, this)">Unduh PDF</button> ' +
+          '<button type="button" class="btn-sm btn-orange" data-poid="' + escapeHtmlClient(h.checkoutId) + '" onclick="reOrderFromHistoryById(this.dataset.poid)">Pesan Ulang</button> ' +
+          '<button type="button" class="btn-sm ' + toggleBtnClass + '" data-poid="' + escapeHtmlClient(h.checkoutId) + '" data-next-status="' + escapeHtmlClient(nextStatus) + '" onclick="togglePoStatusById(this.dataset.poid, this.dataset.nextStatus, this)">' + toggleBtnLabel + '</button>' +
+        '</td>' +
+      '</tr>';
+    }
+
+    tbody.innerHTML = html;
+  }
+
+  function reDownloadHistoryPdfById(checkoutId, btnEl) {
+    if (!checkoutId) return;
+    var origText = btnEl ? btnEl.textContent : 'Unduh PDF';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = 'Menyiapkan...';
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+        }
+        if (res && res.success) {
+          showPdfSuccessModal(res);
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal membuat ulang PDF.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+        }
+        showToast('Error PDF: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .regenerateChecklistPdfById(appState.sessionToken, checkoutId);
+  }
+
+  function reOrderFromHistoryById(checkoutId) {
+    var targetPo = null;
+    for (var i = 0; i < appState.history.length; i++) {
+      if (appState.history[i].checkoutId === checkoutId) {
+        targetPo = appState.history[i];
+        break;
+      }
+    }
+    if (!targetPo || !targetPo.items || targetPo.items.length === 0) {
+      showToast('Item riwayat PO tidak ditemukan.');
+      return;
+    }
+
+    for (var j = 0; j < targetPo.items.length; j++) {
+      var it = targetPo.items[j];
+      var satCode = it.satuan || 'PCS';
+      var satLabel = it.satuanLabel || satCode;
+      var cartKey = String(it.sku) + '__' + String(satCode);
+      var qty = parseInt(it.qty, 10) || 1;
+      var harga = Number(it.harga) || 0;
+
+      var existingIdx = -1;
+      for (var k = 0; k < appState.cart.length; k++) {
+        if (appState.cart[k].cartKey === cartKey) {
+          existingIdx = k;
+          break;
+        }
+      }
+
+      if (existingIdx >= 0) {
+        appState.cart[existingIdx].qty = (parseInt(appState.cart[existingIdx].qty, 10) || 0) + qty;
+      } else {
+        appState.cart.push({
+          cartKey: cartKey,
+          selected: false,
+          sku: it.sku,
+          nama: it.nama,
+          varian: it.varian || '-',
+          ukuran: it.ukuran || '-',
+          satuan: satCode,
+          satuanLabel: satLabel,
+          gambar: it.gambar || '',
+          harga: harga,
+          qty: qty
+        });
+      }
+    }
+
+    saveCartToLocal();
+    updateCartBadge();
+    showToast('Item dari ' + checkoutId + ' disalin ke keranjang belanja.');
+    openCartModal();
+  }
+
+  function togglePoStatusById(checkoutId, nextStatus, btnEl) {
+    if (!checkoutId || !nextStatus) return;
+    if (btnEl) btnEl.disabled = true;
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (btnEl) btnEl.disabled = false;
+        if (res && res.success) {
+          showToast(res.message || 'Status PO diperbarui.');
+          fetchCheckoutHistory();
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal memperbarui status PO.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        if (btnEl) btnEl.disabled = false;
+        showToast('Error update status: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .updateCheckoutStatus(appState.sessionToken, checkoutId, nextStatus);
+  }
+
+  // ==========================================================================
+  // 9. MASTER PRODUK CRUD & AUTO SKU
+  // ==========================================================================
+  function refreshAllData() {
+    fetchCategories();
+    fetchProducts(true);
+    if (appState.currentUser && appState.currentUser.role === 'Owner') {
+      fetchAllMasterProductsForTable();
+      populateKategoriDropdown('');
+    }
+  }
+
+  function fetchAllMasterProductsForTable() {
+    if (IS_PREVIEW || !appState.sessionToken || !appState.currentUser || appState.currentUser.role !== 'Owner') return;
+    if (!google || !google.script || !google.script.run || typeof google.script.run.getAllMasterProducts !== 'function') return;
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.success) {
+          appState.masterProducts = res.items || [];
+          renderMasterTable();
+        }
+      })
+      .getAllMasterProducts(appState.sessionToken);
+  }
+
+  function autoGenerateSku() {
+    if (IS_PREVIEW || !appState.sessionToken || typeof google.script.run.getNextAutoSku !== 'function') {
+      var skuInput = document.getElementById('prod-sku');
+      if (skuInput) skuInput.value = 'URB-' + ('0000' + (appState.masterProducts.length + 1)).slice(-4);
+      return;
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.success && res.sku) {
+          var skuInput = document.getElementById('prod-sku');
+          if (skuInput) skuInput.value = res.sku;
+        }
+      })
+      .getNextAutoSku(appState.sessionToken);
+  }
+
+  function submitMasterProduct() {
+    if (!appState.currentUser || appState.currentUser.role !== 'Owner') {
+      showToast('Akses ditolak: Hanya Owner yang dapat mengelola Master Produk.');
+      return;
+    }
+
+    var kategoriVal = String((document.getElementById('prod-kategori') && document.getElementById('prod-kategori').value) || '').trim();
+    if (!kategoriVal) {
+      showToast('Pilih kategori terlebih dahulu.');
+      return;
+    }
+
+    var u2Name = String((document.getElementById('unit2-name') && document.getElementById('unit2-name').value) || '').trim();
+    var u2Isi = parseInt((document.getElementById('unit2-isi') && document.getElementById('unit2-isi').value) || '0', 10) || 0;
+    var u2PriceRaw = (document.getElementById('unit2-price') && document.getElementById('unit2-price').value);
+    var u2Price = (u2PriceRaw === '' || u2PriceRaw === null || u2PriceRaw === undefined) ? 0 : Number(u2PriceRaw);
+    if (isNaN(u2Price)) u2Price = 0;
+
+    if ((u2Name || u2Isi > 0 || u2Price > 0) && (!u2Name || u2Isi <= 0 || u2Price < 0)) {
+      showToast('Lengkapi Nama Satuan 2, Konversi Isi, dan Harga Beli Satuan 2 (harga boleh 0, atau kosongkan semua).');
+      return;
+    }
+
+    var u3Name = String((document.getElementById('unit3-name') && document.getElementById('unit3-name').value) || '').trim();
+    var u3Isi = parseInt((document.getElementById('unit3-isi') && document.getElementById('unit3-isi').value) || '0', 10) || 0;
+    var u3PriceRaw = (document.getElementById('unit3-price') && document.getElementById('unit3-price').value);
+    var u3Price = (u3PriceRaw === '' || u3PriceRaw === null || u3PriceRaw === undefined) ? 0 : Number(u3PriceRaw);
+    if (isNaN(u3Price)) u3Price = 0;
+
+    if ((u3Name || u3Isi > 0 || u3Price > 0) && (!u3Name || u3Isi <= 0 || u3Price < 0)) {
+      showToast('Lengkapi Nama Satuan 3, Konversi Isi, dan Harga Beli Satuan 3 (harga boleh 0, atau kosongkan semua).');
+      return;
+    }
+
+    var satuanStr = buildSatuanStringFromForm();
+    if (!satuanStr) {
+      showToast('Satuan 1 dan Harga Beli Satuan 1 wajib diisi dengan benar (harga tidak boleh negatif).');
+      return;
+    }
+
+    var isEdit = (document.getElementById('prod-is-edit').value === 'true');
+    var originalSku = String(document.getElementById('prod-original-sku').value || '').trim().toUpperCase();
+    var sku = String(document.getElementById('prod-sku').value || '').trim().toUpperCase();
+    var nama = String(document.getElementById('prod-nama').value || '').trim();
+    var varian = String(document.getElementById('prod-varian').value || '').trim();
+    var ukuran = String(document.getElementById('prod-ukuran').value || '').trim();
+    var gambar = String(document.getElementById('prod-gambar').value || '').trim();
+    var u1Price = Number(document.getElementById('unit1-price').value);
+    if (isNaN(u1Price) || u1Price < 0) u1Price = 0;
+
+    var payload = {
+      isEdit: isEdit,
+      originalSku: originalSku,
+      sku: sku,
+      nama: nama,
+      kategori: kategoriVal,
+      varian: varian,
+      ukuran: ukuran,
+      satuan: satuanStr,
+      hargaBeli: u1Price,
+      gambar: gambar
+    };
+
+    var btn = document.getElementById('btn-save-master');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Menyimpan...';
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Simpan Master Produk';
+        }
+        if (res && res.success) {
+          showToast(res.message || 'Master produk tersimpan.');
+          resetMasterForm();
+          fetchAllMasterProductsForTable();
+          fetchProducts(true);
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal menyimpan produk.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Simpan Master Produk';
+        }
+        showToast('Error simpan produk: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .saveMasterProduct(appState.sessionToken, payload);
+  }
+
+  function renderMasterTable() {
+    var tbody = document.getElementById('master-table-body');
+    if (!tbody) return;
+
+    var list = appState.masterProducts || [];
+    if (list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text-muted);">Belum ada data Master Produk.</td></tr>';
+      return;
+    }
+
+    var html = '';
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      html += '<tr>' +
+        '<td><strong>' + escapeHtmlClient(p.sku) + '</strong></td>' +
+        '<td>' + escapeHtmlClient(p.nama) + '</td>' +
+        '<td>' + escapeHtmlClient(p.kategori) + '</td>' +
+        '<td>' + escapeHtmlClient(p.varian || '-') + '</td>' +
+        '<td>' + escapeHtmlClient(p.ukuran || '-') + '</td>' +
+        '<td style="font-size:12px;">' + escapeHtmlClient(p.satuanRaw) + '</td>' +
+        '<td><strong>' + formatRupiah(p.hargaBeli) + '</strong></td>' +
+        '<td style="white-space:nowrap;">' +
+          '<button type="button" class="btn-sm btn-blue" data-sku="' + escapeHtmlClient(p.sku) + '" onclick="editMasterProductItem(this.dataset.sku)">Edit</button> ' +
+          '<button type="button" class="btn-sm btn-red" data-sku="' + escapeHtmlClient(p.sku) + '" onclick="deleteMasterProductItem(this.dataset.sku)">Hapus</button>' +
+        '</td>' +
+      '</tr>';
+    }
+
+    tbody.innerHTML = html;
+  }
+
+  function editMasterProductItem(sku) {
+    var targetSku = String(sku || '').trim().toUpperCase();
+    var p = null;
+    for (var i = 0; i < appState.masterProducts.length; i++) {
+      if (String(appState.masterProducts[i].sku || '').trim().toUpperCase() === targetSku) {
+        p = appState.masterProducts[i];
+        break;
+      }
+    }
+    if (!p) return;
+
+    document.getElementById('prod-is-edit').value = 'true';
+    document.getElementById('prod-original-sku').value = p.sku;
+    document.getElementById('prod-sku').value = p.sku;
+    document.getElementById('prod-nama').value = p.nama;
+    document.getElementById('prod-varian').value = p.varian || '';
+    document.getElementById('prod-ukuran').value = p.ukuran || '';
+    document.getElementById('prod-gambar').value = p.gambar || '';
+
+    // Reset tier input terlebih dahulu
+    document.getElementById('unit1-name').value = 'PCS';
+    document.getElementById('unit1-price').value = '';
+    document.getElementById('unit2-name').value = '';
+    document.getElementById('unit2-isi').value = '';
+    document.getElementById('unit2-price').value = '';
+    document.getElementById('unit3-name').value = '';
+    document.getElementById('unit3-isi').value = '';
+    document.getElementById('unit3-price').value = '';
+
+    var units = parseSatuanOptions(p.satuanRaw, p.hargaBeli);
+    if (units[0]) {
+      document.getElementById('unit1-name').value = units[0].code;
+      document.getElementById('unit1-price').value = String(units[0].price);
+    }
+    if (units[1]) {
+      document.getElementById('unit2-name').value = units[1].code;
+      document.getElementById('unit2-isi').value = String(units[1].isi);
+      document.getElementById('unit2-price').value = String(units[1].price);
+    }
+    if (units[2]) {
+      document.getElementById('unit3-name').value = units[2].code;
+      document.getElementById('unit3-isi').value = String(units[2].isi);
+      document.getElementById('unit3-price').value = String(units[2].price);
+    }
+
+    syncUnitLabels();
+    populateKategoriDropdown(p.kategori || '', function() {
+      var catEl = document.getElementById('prod-kategori');
+      if (catEl && p.kategori) {
+        catEl.value = p.kategori;
+      }
+    });
+
+    var formTitle = document.getElementById('master-form-title');
+    if (formTitle) formTitle.textContent = 'Edit Master Produk: ' + p.sku;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function deleteMasterProductItem(sku) {
+    if (!appState.currentUser || appState.currentUser.role !== 'Owner') {
+      showToast('Akses ditolak: Hanya Owner yang dapat menghapus produk.');
+      return;
+    }
+    var targetSku = String(sku || '').trim().toUpperCase();
+    if (!confirm('Hapus produk dengan SKU ' + targetSku + '?')) return;
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.success) {
+          showToast(res.message || 'Produk dihapus.');
+          fetchAllMasterProductsForTable();
+          fetchProducts(true);
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal menghapus produk.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        showToast('Error hapus produk: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .deleteMasterProduct(appState.sessionToken, targetSku);
+  }
+
+  function resetMasterForm() {
+    var form = document.getElementById('master-product-form');
+    if (form) form.reset();
+    document.getElementById('prod-is-edit').value = 'false';
+    document.getElementById('prod-original-sku').value = '';
+    document.getElementById('unit1-name').value = 'PCS';
+    var formTitle = document.getElementById('master-form-title');
+    if (formTitle) formTitle.textContent = 'Tambah / Edit Master Produk';
+    syncUnitLabels();
+    populateKategoriDropdown('');
+  }
+
+  // ==========================================================================
+  // 10. CRUD USER PROFILE & ROLE (KHUSUS OWNER)
+  // ==========================================================================
+  function fetchUserProfiles() {
+    if (IS_PREVIEW || !appState.sessionToken || !appState.currentUser || appState.currentUser.role !== 'Owner') return;
+    if (!google || !google.script || !google.script.run || typeof google.script.run.getUserProfiles !== 'function') return;
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.success) {
+          appState.users = res.users || [];
+          renderUsersTable();
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal memuat daftar user.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        showToast('Error memuat user: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .getUserProfiles(appState.sessionToken);
+  }
+
+  function renderUsersTable() {
+    var tbody = document.getElementById('users-table-body');
+    if (!tbody) return;
+
+    var list = appState.users || [];
+    if (list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text-muted);">Belum ada data user.</td></tr>';
+      return;
+    }
+
+    var html = '';
+    for (var i = 0; i < list.length; i++) {
+      var u = list[i];
+      var isAktif = String(u.status || 'Aktif').toLowerCase() === 'aktif';
+      var statusClass = isAktif ? 'status-done' : 'status-pending';
+
+      html += '<tr>' +
+        '<td><strong>' + escapeHtmlClient(u.id) + '</strong></td>' +
+        '<td>' + escapeHtmlClient(u.nama) + '</td>' +
+        '<td>' + escapeHtmlClient(u.username) + '</td>' +
+        '<td>' + escapeHtmlClient(u.pinMask || '••••') + '</td>' +
+        '<td><strong>' + escapeHtmlClient(u.role) + '</strong></td>' +
+        '<td><span class="status-pill ' + statusClass + '">' + escapeHtmlClient(u.status || 'Aktif') + '</span></td>' +
+        '<td style="white-space:nowrap;">' +
+          '<button type="button" class="btn-sm btn-blue" data-userid="' + escapeHtmlClient(u.id) + '" onclick="editUserProfileItem(this.dataset.userid)">Edit</button> ' +
+          '<button type="button" class="btn-sm btn-red" data-userid="' + escapeHtmlClient(u.id) + '" onclick="deleteUserProfileItem(this.dataset.userid)">Hapus</button>' +
+        '</td>' +
+      '</tr>';
+    }
+
+    tbody.innerHTML = html;
+  }
+
+  function editUserProfileItem(userId) {
+    var targetId = String(userId || '').trim().toUpperCase();
+    var u = null;
+    for (var i = 0; i < appState.users.length; i++) {
+      if (String(appState.users[i].id || '').trim().toUpperCase() === targetId) {
+        u = appState.users[i];
+        break;
+      }
+    }
+    if (!u) return;
+
+    document.getElementById('usr-is-edit').value = 'true';
+    document.getElementById('usr-id').value = u.id;
+    document.getElementById('usr-nama').value = u.nama;
+    document.getElementById('usr-username').value = u.username;
+
+    var pinInput = document.getElementById('usr-pin');
+    var pinHint = document.getElementById('usr-pin-hint');
+    if (pinInput) {
+      pinInput.value = '';
+      pinInput.required = false;
+    }
+    if (pinHint) {
+      pinHint.textContent = 'Kosongkan bila tidak ingin mengubah PIN.';
+    }
+
+    document.getElementById('usr-role').value = u.role || 'Purchasing';
+    document.getElementById('usr-status').value = u.status || 'Aktif';
+    var titleEl = document.getElementById('user-form-title');
+    if (titleEl) titleEl.textContent = 'Edit Profil User: ' + u.username + ' (' + u.id + ')';
+  }
+
+  function submitUserProfile() {
+    if (!appState.currentUser || appState.currentUser.role !== 'Owner') {
+      showToast('Akses ditolak: Hanya Owner yang dapat mengelola user.');
+      return;
+    }
+
+    var isEdit = (document.getElementById('usr-is-edit').value === 'true');
+    var userId = String(document.getElementById('usr-id').value || '').trim();
+    var nama = String(document.getElementById('usr-nama').value || '').trim();
+    var username = String(document.getElementById('usr-username').value || '').trim();
+    var pin = String(document.getElementById('usr-pin').value || '').trim();
+    var role = String(document.getElementById('usr-role').value || 'Purchasing').trim();
+    var status = String(document.getElementById('usr-status').value || 'Aktif').trim();
+
+    if (!nama || !username) {
+      showToast('Nama Lengkap dan Username wajib diisi.');
+      return;
+    }
+    if (!isEdit && !pin) {
+      showToast('PIN / Password wajib diisi untuk akun baru.');
+      return;
+    }
+
+    var payload = {
+      isEdit: isEdit,
+      id: userId,
+      nama: nama,
+      username: username,
+      pin: pin,
+      role: role,
+      status: status
+    };
+
+    var btn = document.getElementById('btn-save-user');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Menyimpan...';
+    }
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Simpan Profil User';
+        }
+        if (res && res.success) {
+          showToast(res.message || 'Profil user tersimpan.');
+          resetUserForm();
+          fetchUserProfiles();
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal menyimpan profil user.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Simpan Profil User';
+        }
+        showToast('Error simpan user: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .saveUserProfile(appState.sessionToken, payload);
+  }
+
+  function deleteUserProfileItem(userId) {
+    if (!appState.currentUser || appState.currentUser.role !== 'Owner') {
+      showToast('Akses ditolak: Hanya Owner yang dapat menghapus user.');
+      return;
+    }
+    var targetId = String(userId || '').trim().toUpperCase();
+    if (!confirm('Hapus user ' + targetId + '?')) return;
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res && res.success) {
+          showToast(res.message || 'User berhasil dihapus.');
+          fetchUserProfiles();
+        } else {
+          showToast((res && res.message) ? res.message : 'Gagal menghapus user.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        showToast('Error hapus user: ' + (err && err.message ? err.message : 'Error'));
+      })
+      .deleteUserProfile(appState.sessionToken, targetId);
+  }
+
+  function resetUserForm() {
+    var form = document.getElementById('user-profile-form');
+    if (form) form.reset();
+    document.getElementById('usr-is-edit').value = 'false';
+    document.getElementById('usr-id').value = '';
+    var pinInput = document.getElementById('usr-pin');
+    var pinHint = document.getElementById('usr-pin-hint');
+    if (pinInput) {
+      pinInput.value = '';
+      pinInput.required = true;
+    }
+    if (pinHint) {
+      pinHint.textContent = 'Wajib diisi saat membuat akun baru.';
+    }
+    var titleEl = document.getElementById('user-form-title');
+    if (titleEl) titleEl.textContent = 'Tambah / Edit User Profile & Role';
+  }
+
+  // ==========================================================================
+  // 11. UTILITAS FORMAT & TOAST QUEUE
+  // ==========================================================================
+  function formatRupiah(angka) {
+    var num = Math.round(Number(angka) || 0);
+    return 'Rp' + num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  }
+
+  function escapeHtmlClient(text) {
+    var str = String(text || '');
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function showToast(msg) {
+    var text = String(msg || '');
+    if (!text) return;
+    appState.toastQueue.push(text);
+    if (!appState.isToastShowing) {
+      drainToastQueue();
+    }
+  }
+
+  function drainToastQueue() {
+    if (appState.toastQueue.length === 0) {
+      appState.isToastShowing = false;
+      return;
+    }
+    appState.isToastShowing = true;
+    var nextMsg = appState.toastQueue.shift();
+    var el = document.getElementById('toast-box');
+    if (!el) {
+      appState.isToastShowing = false;
+      return;
+    }
+    el.textContent = nextMsg;
+    el.classList.add('show');
+    setTimeout(function() {
+      el.classList.remove('show');
+      setTimeout(drainToastQueue, 120);
+    }, 2600);
+  }
+
+// === TAMBAHAN BARU: LOAD KATALOG UNTUK TAMU V2 - MULAI ===
+function loadGuestCatalog() {
+  if (!window.guestState || !guestState.isGuest) return;
+  if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+
+  var searchQ = (typeof appState !== 'undefined' && appState.searchQuery) ? appState.searchQuery : '';
+  var catF = (typeof appState !== 'undefined' && appState.categoryFilter) ? appState.categoryFilter : 'ALL';
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      if (!res || !res.success) return;
+      var list = res.products || [];
+      if (typeof appState !== 'undefined') {
+        appState.products = list;
+        appState.hasMore = res.hasMore || false;
+      }
+      // GAMBAR LANGSUNG KE GRID, tanpa panggil fungsi lama
+      var grid = document.getElementById('product-grid');
+      if (grid) {
+        if (list.length === 0) {
+          grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:40px;color:#64748b;">Belum ada produk / produk tidak ditemukan.</div>';
+        } else {
+          var html = '';
+          for (var i = 0; i < list.length; i++) {
+            var p = list[i];
+            var img = p.gambar ? p.gambar : 'https://via.placeholder.com/200x150?text=No+Image';
+            var hargaTxt = 'Rp' + Number(p.hargaBeli || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+            html += '<div class="product-card">'
+              + '<div class="card-img-wrap"><img src="' + img + '" onerror="this.src=\'https://via.placeholder.com/200x150?text=No+Image\'"></div>'
+              + '<div class="card-title">' + (p.nama || '') + '</div>'
+              + '<div class="card-divider"></div>'
+              + '<div class="price-list"><div class="price-row">' + hargaTxt + ' <span class="unit-note">/ ' + (p.satuanRaw || 'PCS') + '</span></div></div>'
+              + '<button class="btn-add-cart" onclick="openAddCartModalGuest(' + i + ')">+ Keranjang</button>'
+              + '</div>';
+          }
+          grid.innerHTML = html;
+        }
+      }
+      var counter = document.getElementById('catalog-counter');
+      if (counter) counter.textContent = 'Menampilkan ' + list.length + ' produk';
+    })
+    .withFailureHandler(function(err) { console.log('Gagal load tamu:', err); })
+    .getProductsForGuest(searchQ, catF, 0, 24);
+}
+
+    function openAddCartModalGuest(idx) {
+  var p = (appState && appState.products) ? appState.products[idx] : null;
+  if (!p) return;
+  if (typeof openAddCartModalBySku === 'function') {
+    openAddCartModalBySku(p.sku);
+    return;
+  }
+  if (typeof openAddCartModal === 'function') {
+    openAddCartModal(p);
+    return;
+  }
+}
+
+function addToCartGuest(idx) {
+  var p = (appState && appState.products) ? appState.products[idx] : null;
+  if (!p) return;
+  if (!appState.cart) appState.cart = [];
+  var unit = (p.units && p.units.length > 0) ? p.units[0] : { satuan: 'PCS', isi: 1, harga: p.hargaBeli || 0 };
+  var harga = Number(unit.harga || p.hargaBeli || 0);
+  var satuan = String(unit.satuan || 'PCS');
+  var cartKey = String(p.sku || '') + '|' + satuan;
+
+  var found = null;
+  for (var i = 0; i < appState.cart.length; i++) {
+    if (appState.cart[i].cartKey === cartKey) { found = appState.cart[i]; break; }
+  }
+  if (found) {
+    found.qty = Number(found.qty || 0) + 1;
+    found.subtotal = found.qty * harga;
+  } else {
+    appState.cart.push({
+      cartKey: cartKey,
+      selected: false,
+      sku: p.sku, nama: p.nama,
+      satuan: satuan, satuanLabel: satuan,
+      varian: '-', ukuran: '-',
+      gambar: p.gambar || '',
+      harga: harga, hargaSatuan: harga,
+      qty: 1, subtotal: harga
+    });
+  }
+  if (typeof saveCartToLocal === 'function') saveCartToLocal();
+  if (typeof updateCartBadge === 'function') updateCartBadge();
+  if (typeof renderCartModalContent === 'function') renderCartModalContent();
+  if (typeof showToast === 'function') showToast('Ditambahkan: ' + p.nama);
+}
+
+setInterval(function() {
+  if (window.guestState && guestState.isGuest && window._guestLoaded !== true) {
+    window._guestLoaded = true;
+    loadGuestCatalog();
+  }
+  if (!window.guestState || !guestState.isGuest) window._guestLoaded = false;
+}, 500);
+
+</script>
