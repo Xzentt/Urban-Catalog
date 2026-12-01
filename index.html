@@ -1,0 +1,971 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <script>
+  // === VERCEL SHIM - Jembatan google.script.run -> fetch ===
+ // file udah gabungan, tinggal upload ke Vercel
+var API_URL = 'https://script.google.com/macros/s/AKfycbzvHLlkW8ePSqBdpVj_mzjKez-eV2ErVqYdjR3h8F-APS6KS4JhUWksKhZZK6Y2M-i_BQ/exec';
+  var IS_VERCEL = (typeof google === 'undefined' || !google.script || !google.script.run);
+
+  if (IS_VERCEL) {
+    window.google = { script: { run: {} } };
+    var _handlers = { ok: null, fail: null };
+
+    function _makeRun(){
+      var run = {
+        withSuccessHandler: function(fn){ _handlers.ok = fn; return run; },
+        withFailureHandler: function(fn){ _handlers.fail = fn; return run; }
+      };
+      return new Proxy(run, {
+        get: function(target, prop){
+          if(prop in target) return target[prop];
+          return function(){
+            var args = Array.prototype.slice.call(arguments);
+            fetch(API_URL, {
+              method: 'POST',
+              body: JSON.stringify({ action: prop, params: args })
+            })
+            .then(function(r){ return r.json(); })
+            .then(function(res){
+              if(res && res.success !== false){
+                if(_handlers.ok) _handlers.ok(res);
+              } else {
+                if(_handlers.fail) _handlers.fail(res);
+                else if(_handlers.ok) _handlers.ok(res);
+              }
+              _handlers.ok = null; _handlers.fail = null;
+            })
+            .catch(function(err){
+              if(_handlers.fail) _handlers.fail(err);
+              _handlers.ok = null; _handlers.fail = null;
+            });
+          };
+        }
+      });
+    }
+    Object.defineProperty(window.google.script, 'run', {
+      get: function(){ return _makeRun(); }
+    });
+  }
+
+</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Urban Catalog - Katalog Pembelian &amp; Checklist Grosir</title>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <!-- Memuat CSS Modular dari css.html di Google Apps Script -->
+  <?!= include('css'); ?>
+  <? if (false) { ?>
+  <!-- Fallback CSS khusus mode pratinjau langsung (otomatis diabaikan oleh Google Apps Script) -->
+  <style>
+    :root {
+      --bg-page: #f8fafc;
+      --bg-card: #ffffff;
+      --primary-blue: #0284c7;
+      --primary-blue-hover: #0369a1;
+      --soft-blue-bg: #eff6ff;
+      --soft-blue-border: #bfdbfe;
+      --badge-red: #b91c1c;
+      --badge-blue: #0284c7;
+      --accent-orange: #f97316;
+      --accent-orange-hover: #ea580c;
+      --danger-red: #dc2626;
+      --text-dark: #1e293b;
+      --text-muted: #64748b;
+      --border-light: #e2e8f0;
+      --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.06);
+      --shadow-hover: 0 10px 20px rgba(2, 132, 199, 0.12);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { background-color: var(--bg-page); color: var(--text-dark); min-height: 100vh; padding-bottom: 80px; }
+    .navbar { background-color: var(--bg-card); border-bottom: 1px solid var(--border-light); position: sticky; top: 0; z-index: 100; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03); }
+    .nav-container { max-width: 1280px; margin: 0 auto; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; }
+    .brand-logo { width: 38px; height: 38px; background: linear-gradient(135deg, var(--primary-blue), #0369a1); color: #ffffff; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 18px; box-shadow: 0 4px 10px rgba(2, 132, 199, 0.25); }
+    .brand-text h1 { font-size: 18px; font-weight: 800; color: var(--text-dark); line-height: 1.1; }
+    .brand-text span { font-size: 11px; color: var(--text-muted); font-weight: 600; display: block; }
+    .nav-tabs { display: flex; background: #f1f5f9; padding: 4px; border-radius: 10px; gap: 4px; flex-wrap: wrap; }
+    .nav-tab { border: none; background: transparent; padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 700; color: var(--text-muted); cursor: pointer; transition: all 0.2s ease; }
+    .nav-tab.active { background: var(--bg-card); color: var(--primary-blue); box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+    .cart-trigger-btn { background-color: var(--primary-blue); color: #ffffff; border: none; padding: 9px 16px; border-radius: 10px; font-size: 13px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 8px; transition: all 0.2s ease; box-shadow: 0 4px 10px rgba(2, 132, 199, 0.2); }
+    .cart-trigger-btn:hover { background-color: var(--primary-blue-hover); transform: translateY(-1px); }
+    .cart-badge { background-color: var(--accent-orange); color: #ffffff; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 800; }
+    .main-wrapper { max-width: 1280px; margin: 0 auto; padding: 20px 16px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; align-items: center; justify-content: space-between; }
+    .search-box { flex: 1; min-width: 260px; position: relative; }
+    .search-input { width: 100%; padding: 11px 16px 11px 40px; border: 1px solid var(--border-light); border-radius: 10px; font-size: 14px; background: var(--bg-card); color: var(--text-dark); }
+    .search-input:focus { outline: none; border-color: var(--primary-blue); box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.15); }
+    .search-icon { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: 15px; }
+    .category-pills { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; max-width: 100%; }
+    .cat-pill { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--border-light); background: var(--bg-card); color: var(--text-dark); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .cat-pill.active { background: var(--primary-blue); color: #ffffff; border-color: var(--primary-blue); }
+    .section-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+    .section-title { font-size: 18px; font-weight: 700; color: var(--text-dark); }
+    .product-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 16px; }
+    .product-card { background: var(--bg-card); border: 1px solid var(--border-light); border-radius: 12px; box-shadow: var(--shadow-card); padding: 14px; display: flex; flex-direction: column; justify-content: space-between; transition: transform 0.22s ease, box-shadow 0.22s ease; }
+    .product-card:hover { transform: translateY(-3px); box-shadow: var(--shadow-hover); }
+    .card-img-wrap { width: 100%; height: 155px; display: flex; align-items: center; justify-content: center; background: #ffffff; border-radius: 8px; overflow: hidden; margin-bottom: 8px; }
+    .card-img-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .capsule-banner { display: flex; align-items: stretch; border-radius: 999px; overflow: hidden; margin-bottom: 12px; font-size: 10.5px; font-weight: 700; line-height: 1.2; box-shadow: 0 2px 4px rgba(0,0,0,0.08); }
+    .capsule-red { background-color: var(--badge-red); color: #ffffff; padding: 5px 10px; flex: 1; display: flex; align-items: center; }
+    .capsule-blue { background-color: var(--badge-blue); color: #ffffff; padding: 5px 10px; display: flex; align-items: center; justify-content: center; white-space: nowrap; border-left: 1.5px solid #ffffff; }
+    .card-title { font-size: 13.5px; font-weight: 800; color: var(--text-dark); text-transform: uppercase; line-height: 1.35; margin-bottom: 10px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 36px; }
+    .card-divider { height: 1px; background-color: var(--border-light); margin-bottom: 10px; }
+    .price-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; min-height: 58px; }
+    .price-row { font-size: 12.5px; font-weight: 700; color: var(--text-dark); }
+    .price-row span.unit-note { font-weight: 600; color: var(--text-muted); font-size: 11.5px; }
+    .btn-add-cart { width: 100%; background-color: var(--accent-orange); color: #ffffff; border: none; border-radius: 8px; padding: 10px 12px; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+    .btn-add-cart:hover { background-color: var(--accent-orange-hover); }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55); backdrop-filter: blur(2px); display: none; align-items: center; justify-content: center; z-index: 999; padding: 16px; }
+    .modal-backdrop.show { display: flex; }
+    .modal-box { background: #ffffff; border-radius: 12px; width: 100%; max-width: 620px; overflow: hidden; box-shadow: 0 20px 35px rgba(0, 0, 0, 0.2); }
+    .modal-header-blue { background-color: var(--primary-blue); color: #ffffff; padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; }
+    .modal-header-blue h3 { font-size: 16px; font-weight: 700; }
+    .modal-close-btn { background: transparent; border: none; color: #ffffff; font-size: 22px; font-weight: 700; cursor: pointer; line-height: 1; }
+    .modal-body-grid { padding: 20px; display: grid; grid-template-columns: 160px 1fr; gap: 20px; align-items: start; }
+    @media (max-width: 560px) { .modal-body-grid { grid-template-columns: 1fr; } }
+    .modal-img-box { text-align: center; border: 1px solid var(--border-light); border-radius: 10px; padding: 10px; }
+    .modal-img-box img { width: 100%; max-height: 140px; object-fit: contain; }
+    .modal-prod-title { font-size: 15px; font-weight: 800; color: var(--text-dark); margin-bottom: 12px; text-transform: uppercase; }
+    .cheapest-banner { background-color: var(--soft-blue-bg); border: 1px solid var(--soft-blue-border); border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 14px; font-weight: 700; color: var(--text-dark); }
+    .cheapest-banner span { color: var(--primary-blue); font-weight: 800; }
+    .unit-radio-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }
+    .unit-radio-item { display: flex; align-items: center; gap: 10px; font-size: 13.5px; font-weight: 600; color: var(--text-dark); cursor: pointer; }
+    .modal-qty-action { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .qty-stepper { display: flex; align-items: center; gap: 6px; }
+    .btn-qty-minus, .btn-qty-plus { width: 34px; height: 34px; border-radius: 50%; border: none; color: #ffffff; font-size: 18px; font-weight: 700; cursor: pointer; }
+    .btn-qty-minus { background-color: var(--danger-red); }
+    .btn-qty-plus { background-color: var(--primary-blue); }
+    .qty-input-box { width: 64px; height: 36px; text-align: center; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 15px; font-weight: 700; }
+    .btn-confirm-cart { background-color: var(--accent-orange); color: #ffffff; border: none; border-radius: 8px; padding: 10px 22px; font-size: 14px; font-weight: 700; cursor: pointer; }
+    .panel-card { background: var(--bg-card); border: 1px solid var(--border-light); border-radius: 12px; padding: 20px; box-shadow: var(--shadow-card); margin-bottom: 20px; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .form-group label { display: block; font-size: 12px; font-weight: 700; color: var(--text-dark); margin-bottom: 5px; }
+    .form-control { width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; }
+    .form-control[readonly] { background-color: #f1f5f9; color: var(--text-muted); font-weight: 700; }
+    .unit-tiers-wrapper { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .unit-tier-box { background: #f8fafc; border: 1px solid var(--border-light); border-radius: 10px; padding: 14px; }
+    .unit-tier-box.tier-primary { background: var(--soft-blue-bg); border-color: var(--soft-blue-border); }
+    .unit-tier-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; padding-bottom: 6px; border-bottom: 1px solid rgba(203, 213, 225, 0.6); }
+    .unit-tier-title { font-size: 12.5px; font-weight: 800; color: var(--primary-blue); text-transform: uppercase; }
+    .unit-tier-badge { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #ffffff; color: var(--text-muted); border: 1px solid var(--border-light); }
+    .unit-tier-fields { display: flex; flex-direction: column; gap: 10px; }
+    .table-responsive { overflow-x: auto; }
+    table.data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    table.data-table th { background: #f1f5f9; color: var(--text-dark); font-weight: 700; text-align: left; padding: 11px 12px; border-bottom: 2px solid var(--border-light); white-space: nowrap; }
+    table.data-table td { padding: 11px 12px; border-bottom: 1px solid var(--border-light); vertical-align: middle; }
+    .cart-item-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--border-light); border-radius: 10px; margin-bottom: 10px; background: #ffffff; }
+    .btn-sm { padding: 6px 12px; border-radius: 6px; border: none; font-size: 12px; font-weight: 700; cursor: pointer; }
+    .btn-blue { background: var(--primary-blue); color: #fff; }
+    .btn-red { background: var(--danger-red); color: #fff; }
+    .btn-orange { background: var(--accent-orange); color: #fff; }
+    .btn-green { background: #059669; color: #fff; }
+    .toast { position: fixed; bottom: 24px; right: 24px; background: #1e293b; color: #ffffff; padding: 12px 18px; border-radius: 10px; font-size: 13px; font-weight: 600; box-shadow: 0 10px 25px rgba(0,0,0,0.2); z-index: 2000; display: none; }
+    .toast.show { display: block; }
+    .hidden { display: none !important; }
+    .load-more-wrap { text-align: center; margin-top: 24px; }
+    .login-wrapper { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; background: linear-gradient(135deg, #eff6ff 0%, #f8fafc 50%, #e0f2fe 100%); }
+    .login-card { background: #ffffff; border: 1px solid var(--border-light); border-radius: 16px; box-shadow: 0 20px 35px rgba(2, 132, 199, 0.12); padding: 32px 28px; width: 100%; max-width: 400px; }
+    .login-header { text-align: center; margin-bottom: 24px; }
+    .login-header h2 { font-size: 22px; font-weight: 800; color: var(--text-dark); margin-bottom: 4px; }
+    .login-header p { font-size: 12.5px; color: var(--text-muted); }
+    .login-demo-box { margin-top: 20px; padding-top: 14px; border-top: 1px dashed var(--border-light); }
+    .user-profile-pill { display: flex; align-items: center; gap: 10px; background: #f1f5f9; border: 1px solid var(--border-light); padding: 6px 10px 6px 12px; border-radius: 10px; }
+    .btn-logout-mini { background: #fee2e2; color: var(--danger-red); border: none; border-radius: 6px; padding: 5px 9px; font-size: 11px; font-weight: 800; cursor: pointer; }
+    .status-pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; white-space: nowrap; }
+    .status-pending { background: #fef3c7; color: #b45309; }
+    .status-done { background: #d1fae5; color: #065f46; }
+  </style>
+  <? } ?>
+</head>
+<body>
+
+  <!-- HALAMAN LOGIN (AUTH GATE) -->
+  <section id="login-screen" class="login-wrapper">
+    <div class="login-card">
+      <div class="login-header">
+        <div class="brand-logo" style="width:48px;height:48px;font-size:22px;margin:0 auto 12px auto;">UC</div>
+        <h2>Urban Catalog</h2>
+        <p>Masuk ke Sistem Katalog Pembelian &amp; Checklist Grosir</p>
+      </div>
+
+            <div id="formMasuk">
+      <form id="login-form" onsubmit="event.preventDefault(); handleLoginSubmit();">
+        <div class="form-group" style="margin-bottom:14px;">
+          <label>Username</label>
+          <input type="text" id="login-username" class="form-control" placeholder="Masukkan username..." required autocomplete="username">
+        </div>
+        <div class="form-group" style="margin-bottom:18px;">
+          <label>PIN / Password</label>
+          <input type="password" id="login-pin" class="form-control" placeholder="Masukkan PIN / Password..." required autocomplete="current-password">
+        </div>
+        <button type="submit" id="btn-login-submit" class="btn-add-cart" style="padding:12px;font-size:14px;">
+          Masuk ke Aplikasi
+        </button>
+      </form>
+      <!-- === TAMBAHAN BARU: MODE PEMBELI (TAMU) - MULAI === -->
+      <div style="display:flex;align-items:center;gap:12px;margin:20px 0 14px 0;">
+        <div style="flex:1;height:1px;background:#e2e8f0;"></div>
+          <div style="font-size:11px;font-weight:700;color:#64748b;white-space:nowrap;">ATAU</div>
+            <div style="flex:1;height:1px;background:#e2e8f0;"></div>
+      </div>
+
+  <!-- TOMBOL BARU, TETAP DI TEMPAT YANG SAMA -->
+  <button type="button" id="btn-daftar-mode" onclick="showDaftar()" style="width:100%;background:#ffffff;color:#f97316;border:2px solid #f97316;border-radius:8px;padding:12px;font-size:14px;font-weight:800;cursor:pointer;">
+    📝 Daftar Akun Baru
+  </button>
+  <p style="text-align:center;font-size:11px;color:#64748b;margin-top:10px;line-height:1.5;">
+         Belum punya akun?<br> Daftar dulu untuk lihat katalog & checkout
+  </p>
+      </div> <!-- tutup formMasuk -->
+
+      <!-- FORM DAFTAR -->
+    <div id="formDaftar" style="display:none;">
+      <h3 style="text-align:center;margin-top:10px;">Yuk!</h3>
+
+      <label style="display:block;font-size:12px;font-weight:700;color:#334155;margin-top:12px;">Nama Toko</label>
+      <input id="regNamaToko" class="form-control" placeholder="Tulis nama tokomu di sini">
+
+      <label style="display:block;font-size:12px;font-weight:700;color:#334155;margin-top:10px;">Nama Pemilik</label>
+      <input id="regNama" class="form-control" placeholder="Tulis nama lengkapmu">
+
+      <label style="display:block;font-size:12px;font-weight:700;color:#334155;margin-top:10px;">No. WA Aktif</label>
+      <input id="regWA" class="form-control" placeholder="Tulis nomor WA yang aktif">
+
+      <label style="display:block;font-size:12px;font-weight:700;color:#334155;margin-top:10px;">Email</label>
+      <input id="regEmail" class="form-control" placeholder="Tulis emailmu yang aktif">
+
+      <label style="display:block;font-size:12px;font-weight:700;color:#334155;margin-top:10px;">Alamat Toko</label>
+      <input id="regAlamat" class="form-control" placeholder="Tulis alamat lengkap tokomu">
+
+      <label style="display:block;font-size:12px;font-weight:700;color:#334155;margin-top:10px;">Buat Username</label>
+      <input id="regUsername" class="form-control" placeholder="Buat username untuk login">
+
+      <label style="display:block;font-size:12px;font-weight:700;color:#334155;margin-top:10px;">Buat PIN</label>
+      <input id="regPIN" type="password" class="form-control" placeholder="Buat PIN 4-6 angka">
+
+      <button type="button" onclick="doDaftar()" style="width:100%;background:#16a34a;color:white;padding:12px;border-radius:8px;font-weight:800;margin-top:14px;cursor:pointer;">Daftar & Masuk</button>
+      <div style="text-align:center;margin-top:10px;">Sudah punya akun? <a href="#" onclick="showMasuk(); return false;">Masuk di sini</a></div>
+      <p id="daftar-msg" style="text-align:center;font-size:12px;color:#dc2626;margin-top:8px;"></p>
+    </div>
+  </section>
+
+  <!-- MAIN APPLICATION SHELL (TAMPIL SETELAH LOGIN) -->
+  <div id="app-shell" class="hidden">
+
+  <!-- NAVBAR -->
+  <header class="navbar">
+    <div class="nav-container">
+      <a href="javascript:void(0)" class="brand" onclick="switchView('catalog')">
+        <div class="brand-logo">UC</div>
+        <div class="brand-text">
+          <h1>Urban Catalog</h1>
+          <span>Purchasing &amp; Grosir Checklist</span>
+        </div>
+      </a>
+
+      <div class="nav-tabs">
+        <button id="tab-catalog" class="nav-tab active" onclick="switchView('catalog')">Katalog Belanja</button>
+        <button id="tab-history" class="nav-tab" onclick="switchView('history')">Riwayat Checkout</button>
+        <button id="tab-master" class="nav-tab" onclick="switchView('master')">Master Produk</button>
+        <button id="tab-users" class="nav-tab" onclick="switchView('users')">User &amp; Role</button>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button class="cart-trigger-btn" onclick="openCartModal()">
+          <span>Keranjang Belanja</span>
+          <span id="cart-count-badge" class="cart-badge">0</span>
+        </button>
+
+        <div class="user-profile-pill">
+          <div style="line-height:1.15;">
+            <div id="nav-user-name" style="font-size:12px;font-weight:800;color:var(--text-dark);">User</div>
+            <div id="nav-user-role" style="font-size:10px;font-weight:700;color:var(--primary-blue);">Role</div>
+          </div>
+          <button type="button" class="btn-logout-mini" onclick="logoutUser()" title="Keluar / Ganti Akun">Logout</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-wrapper">
+
+    <!-- VIEW 1: KATALOG PRODUK OWNER -->
+    <section id="view-catalog">
+      <div class="toolbar">
+        <div class="search-box">
+          <span class="search-icon">&#128269;</span>
+          <input type="text" id="search-input" class="search-input" placeholder="Cari nama produk, SKU, atau varian..." onkeyup="handleSearchKeyup(event)">
+        </div>
+        <div id="category-pills" class="category-pills">
+          <button class="cat-pill active" data-cat="ALL" onclick="selectCategory(this.dataset.cat)">Semua Produk</button>
+        </div>
+      </div>
+
+      <div class="section-header">
+        <h2 id="catalog-heading" class="section-title">Semua Produk Katalog</h2>
+        <span id="catalog-counter" style="font-size:12px;color:var(--text-muted);font-weight:600;">Memuat data...</span>
+      </div>
+
+      <div id="product-grid" class="product-grid"></div>
+
+      <div id="load-more-wrap" class="load-more-wrap hidden">
+        <button id="btn-load-more" class="btn-sm btn-blue" style="padding:10px 24px;font-size:13px;" onclick="loadMoreProducts()">Muat Lebih Banyak Produk</button>
+      </div>
+    </section>
+
+    <!-- VIEW 2: RIWAYAT CHECKOUT & RE-ORDER CHECKLIST -->
+    <section id="view-history" class="hidden">
+      <div class="panel-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
+          <div>
+            <h2 style="font-size:16px;font-weight:800;color:var(--primary-blue);">Riwayat Checkout &amp; Checklist Grosir</h2>
+            <p style="font-size:12px;color:var(--text-muted);margin-top:2px;">Unduh ulang PDF checklist pembelian atau salin belanjaan lama ke keranjang baru.</p>
+          </div>
+          <button type="button" class="btn-sm btn-blue" onclick="fetchCheckoutHistory()">Refresh Riwayat</button>
+        </div>
+
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>No. PO</th>
+                <th>Waktu Checkout</th>
+                <th>Ringkasan Item</th>
+                <th>Estimasi Belanja</th>
+                <th>Status Belanja</th>
+                <th>Catatan</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="history-table-body">
+              <tr>
+                <td colspan="7" style="text-align:center;padding:24px;color:var(--text-muted);">Klik Refresh Riwayat untuk memuat data transaksi.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: MASTER PRODUK (DENGAN SISTEM SATUAN 1, 2, 3) -->
+    <section id="view-master" class="hidden">
+      <div class="panel-card">
+        <h2 id="master-form-title" style="font-size:16px;font-weight:800;margin-bottom:14px;color:var(--primary-blue);">Tambah / Edit Master Produk</h2>
+        <form id="master-product-form" onsubmit="event.preventDefault(); submitMasterProduct();">
+          <input type="hidden" id="prod-is-edit" value="false">
+          <input type="hidden" id="prod-original-sku" value="">
+
+          <div class="form-grid">
+            <div class="form-group">
+              <label>SKU Produk *</label>
+              <div style="display:flex;gap:6px;">
+                <input type="text" id="prod-sku" class="form-control" placeholder="Contoh: URB-SNK-001" required>
+                <button type="button" class="btn-sm btn-blue" style="white-space:nowrap;" onclick="autoGenerateSku()">Auto SKU</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label>Nama Produk *</label>
+              <input type="text" id="prod-nama" class="form-control" placeholder="Contoh: CHITATO SAPI PANGGANG" required>
+            </div>
+            <div class="form-group">
+              <label>Kategori *</label>
+              <div style="display:flex;gap:6px;">
+                <select id="prod-kategori" class="form-control" required>
+                  <option value="">-- Pilih Kategori --</option>
+                </select>
+                <button type="button" id="btn-kelola-kategori" class="btn-sm btn-blue hidden" style="white-space:nowrap;" onclick="openKategoriManager()">Kelola</button>
+              </div>
+              <small style="font-size:11px;color:var(--text-muted);display:block;margin-top:3px;">Kategori dikelola melalui Master Kategori (khusus Owner).</small>
+            </div>
+            <div class="form-group">
+              <label>Varian</label>
+              <input type="text" id="prod-varian" class="form-control" placeholder="Contoh: Sapi Panggang">
+            </div>
+            <div class="form-group">
+              <label>Ukuran</label>
+              <input type="text" id="prod-ukuran" class="form-control" placeholder="Contoh: 15g / 350ml">
+            </div>
+            <div class="form-group">
+              <label>URL Gambar Produk (Opsional)</label>
+              <input type="text" id="prod-gambar" class="form-control" placeholder="https://...">
+              <small style="font-size:11px;color:#64748b;display:block;margin-top:3px;">Gunakan URL gambar langsung (berakhiran .jpg/.png/.webp). URL Google Drive/Instagram tidak didukung.</small>
+            </div>
+          </div>
+
+          <div style="margin-bottom:8px;font-size:13px;font-weight:800;color:var(--text-dark);">
+            Pengaturan Satuan &amp; Konversi Grosir
+          </div>
+          <div class="unit-tiers-wrapper">
+            <div class="unit-tier-box tier-primary">
+              <div class="unit-tier-header">
+                <span class="unit-tier-title">Satuan 1 (Terkecil) *</span>
+                <span class="unit-tier-badge">Basis Dasar</span>
+              </div>
+              <div class="unit-tier-fields">
+                <div class="form-group">
+                  <label>Nama Satuan 1 *</label>
+                  <input type="text" id="unit1-name" class="form-control" placeholder="Contoh: PCS / BKS" value="PCS" oninput="syncUnitLabels()" required>
+                </div>
+                <div class="form-group">
+                  <label>Isi Satuan 1</label>
+                  <input type="text" class="form-control" value="1 (Satuan Dasar)" readonly>
+                  <small id="unit1-base-note" style="font-size:11px;color:var(--primary-blue);font-weight:600;">1 PCS (Basis Terkecil)</small>
+                </div>
+                <div class="form-group">
+                  <label>Harga Beli Satuan 1 (Rp) *</label>
+                  <input type="number" id="unit1-price" class="form-control" placeholder="Contoh: 2000" min="0" required>
+                </div>
+              </div>
+            </div>
+
+            <div class="unit-tier-box">
+              <div class="unit-tier-header">
+                <span class="unit-tier-title" style="color:var(--text-dark);">Satuan 2 (Menengah)</span>
+                <span class="unit-tier-badge">Opsional</span>
+              </div>
+              <div class="unit-tier-fields">
+                <div class="form-group">
+                  <label>Nama Satuan 2</label>
+                  <input type="text" id="unit2-name" class="form-control" placeholder="Contoh: RCG / PACK / BOX">
+                </div>
+                <div class="form-group">
+                  <label id="lbl-unit2-isi">Konversi Isi Satuan 2 (dalam PCS)</label>
+                  <input type="number" id="unit2-isi" class="form-control" placeholder="Contoh: 10" min="1">
+                </div>
+                <div class="form-group">
+                  <label>Harga Beli Satuan 2 (Rp)</label>
+                  <input type="number" id="unit2-price" class="form-control" placeholder="Contoh: 18000" min="0">
+                </div>
+              </div>
+            </div>
+
+            <div class="unit-tier-box">
+              <div class="unit-tier-header">
+                <span class="unit-tier-title" style="color:var(--text-dark);">Satuan 3 (Grosir Besar)</span>
+                <span class="unit-tier-badge">Opsional</span>
+              </div>
+              <div class="unit-tier-fields">
+                <div class="form-group">
+                  <label>Nama Satuan 3</label>
+                  <input type="text" id="unit3-name" class="form-control" placeholder="Contoh: CTN / DUS / BALL">
+                </div>
+                <div class="form-group">
+                  <label id="lbl-unit3-isi">Konversi Isi Satuan 3 (dalam PCS)</label>
+                  <input type="number" id="unit3-isi" class="form-control" placeholder="Contoh: 60" min="1">
+                </div>
+                <div class="form-group">
+                  <label>Harga Beli Satuan 3 (Rp)</label>
+                  <input type="number" id="unit3-price" class="form-control" placeholder="Contoh: 103200" min="0">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:10px;">
+            <button type="submit" id="btn-save-master" class="btn-sm btn-orange" style="padding:10px 20px;font-size:13px;">Simpan Master Produk</button>
+            <button type="button" class="btn-sm" style="background:#e2e8f0;color:#334155;padding:10px 16px;" onclick="resetMasterForm()">Reset Form</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="panel-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+          <h3 style="font-size:15px;font-weight:800;">Daftar Master Produk</h3>
+          <button class="btn-sm btn-blue" onclick="refreshAllData()">Refresh Data</button>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Nama Produk</th>
+                <th>Kategori</th>
+                <th>Varian</th>
+                <th>Ukuran</th>
+                <th>Satuan &amp; Konversi Grosir</th>
+                <th>Harga Beli Dasar</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="master-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: CRUD USER PROFILE & ROLE MANAGEMENT (KHUSUS OWNER) -->
+    <section id="view-users" class="hidden">
+      <div class="panel-card">
+        <h2 id="user-form-title" style="font-size:16px;font-weight:800;margin-bottom:14px;color:var(--primary-blue);">Tambah / Edit User Profile &amp; Role</h2>
+        <form id="user-profile-form" onsubmit="event.preventDefault(); submitUserProfile();">
+          <input type="hidden" id="usr-is-edit" value="false">
+          <input type="hidden" id="usr-id" value="">
+
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Nama Lengkap *</label>
+              <input type="text" id="usr-nama" class="form-control" placeholder="Contoh: Budi Santoso" required>
+            </div>
+            <div class="form-group">
+              <label>Username Login *</label>
+              <input type="text" id="usr-username" class="form-control" placeholder="Contoh: budi_grosir" required>
+            </div>
+            <div class="form-group">
+              <label id="lbl-usr-pin">PIN / Password *</label>
+              <input type="password" id="usr-pin" class="form-control" placeholder="Masukkan PIN baru..." required>
+              <small id="usr-pin-hint" style="font-size:11px;color:var(--text-muted);display:block;margin-top:3px;">Wajib diisi saat membuat akun baru.</small>
+            </div>
+            <div class="form-group">
+              <label>Role Hak Akses *</label>
+              <select id="usr-role" class="form-control">
+                <option value="Owner">Owner (Akses Penuh)</option>
+                <option value="Purchasing">Purchasing (Bagian Pembelian)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Status Akun *</label>
+              <select id="usr-status" class="form-control">
+                <option value="Aktif">Aktif</option>
+                <option value="Nonaktif">Nonaktif</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:10px;">
+            <button type="submit" id="btn-save-user" class="btn-sm btn-orange" style="padding:10px 20px;font-size:13px;">Simpan Profil User</button>
+            <button type="button" class="btn-sm" style="background:#e2e8f0;color:#334155;padding:10px 16px;" onclick="resetUserForm()">Reset Form</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="panel-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+          <h3 style="font-size:15px;font-weight:800;">Daftar Akun Pengguna &amp; Role</h3>
+          <button type="button" class="btn-sm btn-blue" onclick="fetchUserProfiles()">Refresh User</button>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID User</th>
+                <th>Nama Lengkap</th>
+                <th>Username</th>
+                <th>PIN / Password</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="users-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  </div><!-- END APP SHELL -->
+
+  <!-- MODAL 1: TAMBAHKAN KE KERANJANG -->
+  <div id="add-cart-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div class="modal-header-blue">
+        <h3>Tambahkan ke keranjang</h3>
+        <button class="modal-close-btn" onclick="closeAddCartModal()">&times;</button>
+      </div>
+      <div class="modal-body-grid">
+        <div class="modal-img-box">
+          <img id="modal-prod-img" src="" alt="Produk">
+          <div id="modal-prod-capsule" class="capsule-banner" style="margin-top:8px;margin-bottom:0;"></div>
+        </div>
+        <div>
+          <div id="modal-prod-title" class="modal-prod-title">NAMA PRODUK</div>
+          <div class="cheapest-banner">
+            Harga termurah: <span id="modal-cheapest-price">Rp0</span>
+          </div>
+          <div id="modal-unit-options" class="unit-radio-list"></div>
+          <div class="modal-qty-action">
+            <div class="qty-stepper">
+              <button type="button" class="btn-qty-minus" onclick="stepModalQty(-1)">&minus;</button>
+              <input type="number" id="modal-qty-input" class="qty-input-box" value="1" min="1">
+              <button type="button" class="btn-qty-plus" onclick="stepModalQty(1)">&#43;</button>
+            </div>
+            <button type="button" class="btn-confirm-cart" onclick="confirmAddToCart()">+ Keranjang</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: KERANJANG BELANJA & CHECKOUT NON-PAYMENT -->
+  <div id="cart-modal" class="modal-backdrop">
+    <div class="modal-box" style="max-width:720px;">
+      <div class="modal-header-blue">
+        <h3>Keranjang Belanja Pembelian (Grosir)</h3>
+        <button class="modal-close-btn" onclick="closeCartModal()">&times;</button>
+      </div>
+      <div style="padding:20px;max-height:78vh;overflow-y:auto;">
+        <div id="cart-items-container"></div>
+
+        <div id="cart-checkout-footer" class="hidden" style="margin-top:16px;border-top:2px solid var(--border-light);padding-top:16px;">
+          <div class="form-group" style="margin-bottom:14px;">
+            <label>Catatan untuk Bagian Pembelian (Opsional)</label>
+            <input type="text" id="checkout-notes" class="form-control" placeholder="Contoh: Belanja di Agen Grosir Jaya, utamakan stok expired panjang...">
+          </div>
+
+          <div style="background:var(--soft-blue-bg);border:1px solid var(--soft-blue-border);border-radius:10px;padding:14px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div>
+              <div style="font-size:12px;color:var(--text-muted);font-weight:600;">Total Estimasi Anggaran Belanja (Tanpa Payment)</div>
+              <div id="cart-total-estimate" style="font-size:20px;font-weight:800;color:var(--primary-blue);">Rp 0</div>
+            </div>
+            <button type="button" id="btn-process-checkout" class="btn-confirm-cart" style="padding:12px 24px;font-size:14px;" onclick="executeCheckout()">
+              Checkout &amp; Buat PDF Checklist
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: HASIL CHECKOUT DOKUMEN PDF CHECKLIST GROSIR -->
+  <div id="pdf-result-modal" class="modal-backdrop">
+    <div class="modal-box" style="max-width:650px;">
+      <div class="modal-header-blue" style="background:#059669;">
+        <h3>Checkout Berhasil - Checklist Pembelian Siap!</h3>
+        <button class="modal-close-btn" onclick="closePdfResultModal()">&times;</button>
+      </div>
+      <div style="padding:22px;">
+        <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;padding:14px;margin-bottom:16px;">
+          <div style="font-size:14px;font-weight:800;color:#065f46;margin-bottom:4px;">Dokumen Checklist Pembelian Telah Dibuat</div>
+          <div id="pdf-meta-info" style="font-size:12.5px;color:#047857;"></div>
+        </div>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px;">
+          <a id="btn-download-pdf" href="#" download="Checklist_Grosir.pdf" class="btn-sm btn-orange" style="padding:11px 20px;text-decoration:none;font-size:13.5px;display:inline-flex;align-items:center;gap:6px;">
+            &#128196; Unduh Dokumen PDF
+          </a>
+          <a id="btn-open-drive" href="#" target="_blank" rel="noopener noreferrer" class="btn-sm btn-green hidden" style="padding:11px 18px;text-decoration:none;font-size:13.5px;display:inline-flex;align-items:center;gap:6px;">
+            &#128194; Buka di Google Drive
+          </a>
+          <button type="button" class="btn-sm btn-blue" style="padding:11px 18px;font-size:13.5px;" onclick="printChecklistWindow()">
+            &#128424; Cetak Langsung
+          </button>
+        </div>
+
+        <div id="pdf-preview-frame-wrap" style="border:1px solid var(--border-light);border-radius:8px;overflow:hidden;height:320px;background:#f1f5f9;">
+          <iframe id="pdf-preview-iframe" style="width:100%;height:100%;border:none;"></iframe>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: MASTER KATEGORI BARANG (KHUSUS OWNER) -->
+  <div id="kategori-modal" class="modal-backdrop">
+    <div class="modal-box" style="max-width:800px;">
+      <div class="modal-header-blue">
+        <h3 id="kategori-modal-title">Master Kategori Barang</h3>
+        <button type="button" class="modal-close-btn" onclick="closeKategoriManager()">&times;</button>
+      </div>
+      <div style="padding:20px;max-height:78vh;overflow-y:auto;">
+        <form id="kategori-form" onsubmit="event.preventDefault(); submitKategoriForm();">
+          <input type="hidden" id="kat-is-edit" value="false">
+          <input type="hidden" id="kat-original-kode" value="">
+
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Nama Kategori *</label>
+              <input type="text" id="kat-nama" class="form-control" placeholder="Contoh: Makanan Ringan" required>
+            </div>
+            <div class="form-group">
+              <label>Deskripsi</label>
+              <input type="text" id="kat-deskripsi" class="form-control" placeholder="Opsional">
+            </div>
+            <div class="form-group">
+              <label>Status *</label>
+              <select id="kat-status" class="form-control">
+                <option value="Aktif">Aktif</option>
+                <option value="Nonaktif">Nonaktif</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:10px;margin-bottom:16px;">
+            <button type="submit" id="btn-save-kat" class="btn-sm btn-orange" style="padding:10px 20px;font-size:13px;">Simpan Kategori</button>
+            <button type="button" class="btn-sm" style="background:#e2e8f0;color:#334155;padding:10px 16px;" onclick="resetKategoriForm()">Reset</button>
+          </div>
+        </form>
+
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Kode</th>
+                <th>Nama Kategori</th>
+                <th>Deskripsi</th>
+                <th>Status</th>
+                <th>Dibuat</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="kategori-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toast-box" class="toast"></div>
+
+  <!-- Memuat JavaScript Modular dari js.html di Google Apps Script -->
+  <?!= include('js'); ?>
+  <? if (false) { ?>
+  <!-- Fallback JS khusus mode pratinjau langsung (otomatis diabaikan oleh Google Apps Script) -->
+  <script>
+    var IS_PREVIEW = (typeof google === 'undefined' || !google.script || !google.script.run);
+    var appState = {
+      sessionToken: '',
+      currentUser: null,
+      users: [],
+      products: [],
+      masterProducts: [],
+      cart: [],
+      history: [],
+      offset: 0,
+      limit: 24,
+      hasMore: false,
+      searchQuery: '',
+      categoryFilter: 'ALL',
+      selectedProduct: null,
+      selectedUnitIndex: 0
+    };
+
+    document.addEventListener('DOMContentLoaded', function() {
+      syncUnitLabels();
+      updateCartBadge();
+    });
+
+    function showToast(msg) {
+      var el = document.getElementById('toast-box');
+      if (!el) return;
+      el.textContent = String(msg || '');
+      el.classList.add('show');
+      setTimeout(function() { el.classList.remove('show'); }, 2600);
+    }
+
+    function formatRupiah(angka) {
+      var num = Math.round(Number(angka) || 0);
+      return 'Rp' + num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    }
+
+    function handleLoginSubmit() {
+      var username = String(document.getElementById('login-username').value || '').trim();
+      var pin = String(document.getElementById('login-pin').value || '').trim();
+      if (!username || !pin) { showToast('Username dan PIN wajib diisi!'); return; }
+      var role = (username.toLowerCase() === 'owner') ? 'Owner' : 'Purchasing';
+      appState.currentUser = { id: 'USR-DEMO', nama: role === 'Owner' ? 'Owner Urban Catalog' : 'Staf Pembelian Grosir', username: username, role: role };
+      document.getElementById('login-screen').classList.add('hidden');
+      document.getElementById('app-shell').classList.remove('hidden');
+      document.getElementById('nav-user-name').textContent = appState.currentUser.nama;
+      document.getElementById('nav-user-role').textContent = role;
+      var tabMaster = document.getElementById('tab-master');
+      var tabUsers = document.getElementById('tab-users');
+      if (role === 'Owner') {
+        if (tabMaster) tabMaster.classList.remove('hidden');
+        if (tabUsers) tabUsers.classList.remove('hidden');
+      } else {
+        if (tabMaster) tabMaster.classList.add('hidden');
+        if (tabUsers) tabUsers.classList.add('hidden');
+      }
+      document.getElementById('catalog-counter').textContent = 'Mode Pratinjau UI (Hubungkan ke Google Apps Script untuk data live)';
+      showToast('Login Preview berhasil sebagai ' + role);
+    }
+
+    function logoutUser() {
+      appState.currentUser = null;
+      document.getElementById('app-shell').classList.add('hidden');
+      document.getElementById('login-screen').classList.remove('hidden');
+      showToast('Anda telah keluar dari sesi.');
+    }
+
+    function switchView(viewName) {
+      var views = ['catalog', 'history', 'master', 'users'];
+      for (var i = 0; i < views.length; i++) {
+        var sec = document.getElementById('view-' + views[i]);
+        var tab = document.getElementById('tab-' + views[i]);
+        if (sec) sec.classList.toggle('hidden', views[i] !== viewName);
+        if (tab) tab.classList.toggle('active', views[i] === viewName);
+      }
+    }
+
+    function syncUnitLabels() {
+      var s1El = document.getElementById('unit1-name');
+      var s1 = s1El ? (String(s1El.value || '').trim().toUpperCase() || 'PCS') : 'PCS';
+      var l2 = document.getElementById('lbl-unit2-isi');
+      var l3 = document.getElementById('lbl-unit3-isi');
+      var n1 = document.getElementById('unit1-base-note');
+      if (l2) l2.textContent = 'Konversi Isi Satuan 2 (dalam ' + s1 + ')';
+      if (l3) l3.textContent = 'Konversi Isi Satuan 3 (dalam ' + s1 + ')';
+      if (n1) n1.textContent = '1 ' + s1 + ' (Basis Terkecil)';
+    }
+
+    function buildSatuanStringFromForm() {
+      var u1Name = String(document.getElementById('unit1-name').value || '').trim().toUpperCase();
+      var u1Price = Number(document.getElementById('unit1-price').value) || 0;
+      if (!u1Name || u1Price < 0) return '';
+      var parts = [u1Name + ':1:' + u1Price];
+      var u2Name = String(document.getElementById('unit2-name').value || '').trim().toUpperCase();
+      var u2Isi = parseInt(document.getElementById('unit2-isi').value, 10) || 0;
+      var u2Price = Number(document.getElementById('unit2-price').value) || 0;
+      if (u2Name && u2Isi > 0 && u2Price >= 0) parts.push(u2Name + ':' + u2Isi + ':' + u2Price);
+      var u3Name = String(document.getElementById('unit3-name').value || '').trim().toUpperCase();
+      var u3Isi = parseInt(document.getElementById('unit3-isi').value, 10) || 0;
+      var u3Price = Number(document.getElementById('unit3-price').value) || 0;
+      if (u3Name && u3Isi > 0 && u3Price >= 0) parts.push(u3Name + ':' + u3Isi + ':' + u3Price);
+      return parts.join(' | ');
+    }
+
+    function submitMasterProduct() {
+      var satuanStr = buildSatuanStringFromForm();
+      if (!satuanStr) { showToast('Satuan 1 dan Harga Beli Satuan 1 wajib diisi!'); return; }
+      var sku = String(document.getElementById('prod-sku').value || '').trim().toUpperCase();
+      var nama = String(document.getElementById('prod-nama').value || '').trim();
+      var kategori = String(document.getElementById('prod-kategori').value || '').trim();
+      var varian = String(document.getElementById('prod-varian').value || '').trim();
+      var ukuran = String(document.getElementById('prod-ukuran').value || '').trim();
+      var harga = Number(document.getElementById('unit1-price').value) || 0;
+      appState.masterProducts.push({ sku: sku, nama: nama, kategori: kategori, varian: varian, ukuran: ukuran, satuanRaw: satuanStr, hargaBeli: harga });
+      renderMasterTablePreview();
+      resetMasterForm();
+      showToast('Produk tersimpan (Mode Preview): ' + sku);
+    }
+
+    function renderMasterTablePreview() {
+      var tbody = document.getElementById('master-table-body');
+      if (!tbody) return;
+      var html = '';
+      for (var i = 0; i < appState.masterProducts.length; i++) {
+        var p = appState.masterProducts[i];
+        html += '<tr><td><strong>' + p.sku + '</strong></td><td>' + p.nama + '</td><td>' + p.kategori + '</td><td>' + (p.varian || '-') + '</td><td>' + (p.ukuran || '-') + '</td><td>' + p.satuanRaw + '</td><td>' + formatRupiah(p.hargaBeli) + '</td><td>-</td></tr>';
+      }
+      tbody.innerHTML = html;
+    }
+
+    function resetMasterForm() {
+      var form = document.getElementById('master-product-form');
+      if (form) form.reset();
+      document.getElementById('unit1-name').value = 'PCS';
+      syncUnitLabels();
+    }
+
+    function autoGenerateSku() {
+      document.getElementById('prod-sku').value = 'URB-' + ('0000' + (appState.masterProducts.length + 1)).slice(-4);
+    }
+
+    function updateCartBadge() {
+      var el = document.getElementById('cart-count-badge');
+      if (el) el.textContent = String(appState.cart.length);
+    }
+
+    function openCartModal() {
+      document.getElementById('cart-items-container').innerHTML = '<div style="text-align:center;padding:24px;color:var(--text-muted);">Keranjang belanja masih kosong.</div>';
+      document.getElementById('cart-modal').classList.add('show');
+    }
+    function closeCartModal() { document.getElementById('cart-modal').classList.remove('show'); }
+    function closeAddCartModal() { document.getElementById('add-cart-modal').classList.remove('show'); }
+    function closePdfResultModal() { document.getElementById('pdf-result-modal').classList.remove('show'); }
+    function handleSearchKeyup() {}
+    function selectCategory() {}
+    function loadMoreProducts() {}
+    function fetchCheckoutHistory() { showToast('Refresh riwayat memerlukan koneksi Google Apps Script.'); }
+    function refreshAllData() { showToast('Refresh data memerlukan koneksi Google Apps Script.'); }
+    function fetchUserProfiles() { showToast('Refresh user memerlukan koneksi Google Apps Script.'); }
+    function submitUserProfile() { showToast('Simpan user memerlukan koneksi Google Apps Script.'); }
+    function resetUserForm() { var f = document.getElementById('user-profile-form'); if (f) f.reset(); }
+    function openKategoriManager() { document.getElementById('kategori-modal').classList.add('show'); }
+    function closeKategoriManager() { document.getElementById('kategori-modal').classList.remove('show'); }
+    function submitKategoriForm() { showToast('Simpan kategori memerlukan koneksi Google Apps Script.'); }
+    function resetKategoriForm() { var f = document.getElementById('kategori-form'); if (f) f.reset(); }
+  </script>
+  <? } ?>
+  <script>
+function showDaftar(){
+  var a = document.getElementById('formMasuk');
+  var b = document.getElementById('formDaftar');
+  if(a) a.style.display='none';
+  if(b) b.style.display='block';
+  window.scrollTo(0,0);
+}
+function showMasuk(){
+  var a = document.getElementById('formMasuk');
+  var b = document.getElementById('formDaftar');
+  if(b) b.style.display='none';
+  if(a) a.style.display='block';
+  window.scrollTo(0,0);
+}
+function doDaftar(){
+  var msg = document.getElementById('daftar-msg');
+  if(msg) msg.textContent = '';
+
+  // Daftar semua kolom + nama yang gampang dibaca customer
+  var fields = [
+    { id: 'regNamaToko', nama: 'Nama Toko' },
+    { id: 'regNama', nama: 'Nama Pemilik' },
+    { id: 'regWA', nama: 'No. WA Aktif' },
+    { id: 'regEmail', nama: 'Email' },
+    { id: 'regAlamat', nama: 'Alamat Toko' },
+    { id: 'regUsername', nama: 'Username' },
+    { id: 'regPIN', nama: 'PIN' }
+  ];
+
+  var data = {};
+  var kosong = [];
+  var pertamaKosong = null;
+
+  // Cek satu-satu, yang kosong dikasih border merah
+  fields.forEach(function(f){
+    var el = document.getElementById(f.id);
+    var val = el ? el.value.trim() : '';
+    data[f.id] = val;
+    if(el) el.style.border = ''; // reset dulu
+    if(!val){
+      kosong.push(f.nama);
+      if(el){
+        el.style.border = '2px solid #dc2626';
+        if(!pertamaKosong) pertamaKosong = el;
+      }
+    }
+  });
+
+  // Kalau ada yang kosong, STOP. Nggak boleh lanjut.
+  if(kosong.length > 0){
+    if(msg) msg.textContent = 'Wajib diisi: ' + kosong.join(', ') + '. Mohon lengkapi dulu ya!';
+    if(pertamaKosong) pertamaKosong.focus();
+    return;
+  }
+
+  // Kalau semua keisi, baru kirim ke Code.gs
+  var kirim = {
+    namaToko: data.regNamaToko,
+    nama: data.regNama,
+    wa: data.regWA,
+    email: data.regEmail,
+    alamat: data.regAlamat,
+    username: data.regUsername,
+    pin: data.regPIN
+  };
+
+  google.script.run.withSuccessHandler(function(res){
+    if(msg) msg.textContent = res.message || '';
+    if(res.success){
+      alert('Daftar berhasil! Silakan Masuk pakai Username & PIN barumu.');
+      showMasuk();
+    }
+  }).withFailureHandler(function(e){
+    if(msg) msg.textContent = 'Gagal: ' + e.message;
+  }).registerCustomer(kirim);
+}
+</script>
+</body>
+</html>
